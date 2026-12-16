@@ -77,7 +77,7 @@ class BOL_Redirect_Triage_CLI {
 				$result['added'],
 				$result['updated'],
 				$result['kept'],
-				isset( $result['invalid'] ) ? sprintf( ', skipped %d invalid lines', $result['invalid'] ) : ''
+				( isset( $result['invalid'] ) ? sprintf( ', skipped %d invalid lines', $result['invalid'] ) : '' ) . ( empty( $result['failed'] ) ? '' : sprintf( ', %d failed', $result['failed'] ) )
 			)
 		);
 	}

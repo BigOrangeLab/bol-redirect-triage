@@ -83,7 +83,9 @@ class BOL_Redirect_Triage_Redirection {
 	 * a draft, pending, private, scheduled, trashed or missing post.
 	 *
 	 * Only targets that name a post by ID (/?p=12, /?page_id=12) are checked;
-	 * that's how a redirect to an unpublished page has to be written.
+	 * that's how a redirect to an unpublished page has to be written. Only
+	 * plain URL matches are taken: conditional redirects (server, referrer,
+	 * cookie…) keep their target elsewhere and are left to Redirection's screen.
 	 *
 	 * @return array[] Each: redirect_id, url, target, target_post_id, hits.
 	 */
@@ -91,7 +93,7 @@ class BOL_Redirect_Triage_Redirection {
 		global $wpdb;
 		$rows  = $wpdb->get_results(
 			"SELECT id, url, action_data, last_count FROM {$wpdb->prefix}redirection_items
-			WHERE status = 'enabled' AND action_type = 'url' AND regex = 0
+			WHERE status = 'enabled' AND action_type = 'url' AND match_type = 'url' AND regex = 0
 			AND ( action_data LIKE '%?p=%' OR action_data LIKE '%?page_id=%' OR action_data LIKE '%&p=%' )"
 		);
 		$found = array();
@@ -178,6 +180,7 @@ class BOL_Redirect_Triage_Redirection {
 		return array(
 			'action_type' => $json['action_type'],
 			'action_code' => (int) $json['action_code'],
+			'action_data' => is_array( $json['action_data'] ) ? $json['action_data'] : array(),
 			'target'      => is_array( $json['action_data'] ) && isset( $json['action_data']['url'] ) ? (string) $json['action_data']['url'] : '',
 			'enabled'     => (bool) $json['enabled'],
 		);
@@ -209,11 +212,13 @@ class BOL_Redirect_Triage_Redirection {
 		$json = self::details( $item );
 		$code = (int) $json['action_code'];
 
+		if ( 'url' !== $json['match_type'] ) {
+			return new WP_Error( 'bol_rt_match', __( 'That redirect has conditions (server, referrer…); change it in Redirection instead.', 'bol-redirect-triage' ) );
+		}
 		$json['action_type'] = 'url';
 		$json['action_code'] = in_array( $code, array( 301, 302, 307, 308 ), true ) ? $code : 301;
 		$json['action_data'] = array( 'url' => $target );
-		$json['enabled']     = true;
-		return $item->update( $json );
+		return self::save( $item, $json, true );
 	}
 
 	/**
@@ -228,12 +233,14 @@ class BOL_Redirect_Triage_Redirection {
 		if ( ! $item ) {
 			return new WP_Error( 'bol_rt_missing', __( 'That redirect no longer exists in Redirection.', 'bol-redirect-triage' ) );
 		}
-		$json                = self::details( $item );
+		$json = self::details( $item );
+		if ( 'url' !== $json['match_type'] ) {
+			return new WP_Error( 'bol_rt_match', __( 'That redirect has conditions (server, referrer…); change it in Redirection instead.', 'bol-redirect-triage' ) );
+		}
 		$json['action_type'] = 'error';
 		$json['action_code'] = 410 === (int) $code ? 410 : 404;
 		$json['action_data'] = array( 'url' => '' );
-		$json['enabled']     = true;
-		return $item->update( $json );
+		return self::save( $item, $json, true );
 	}
 
 	/**
@@ -251,9 +258,10 @@ class BOL_Redirect_Triage_Redirection {
 		$json                = self::details( $item );
 		$json['action_type'] = $snapshot['action_type'];
 		$json['action_code'] = (int) $snapshot['action_code'];
-		$json['action_data'] = array( 'url' => (string) $snapshot['target'] );
-		$json['enabled']     = ! empty( $snapshot['enabled'] );
-		return $item->update( $json );
+		$json['action_data'] = ! empty( $snapshot['action_data'] ) && is_array( $snapshot['action_data'] )
+			? $snapshot['action_data']
+			: array( 'url' => (string) $snapshot['target'] );
+		return self::save( $item, $json, ! empty( $snapshot['enabled'] ) );
 	}
 
 	/**
@@ -280,6 +288,29 @@ class BOL_Redirect_Triage_Redirection {
 	}
 
 	/**
+	 * Create a redirect that answers with an error page (410 Gone).
+	 *
+	 * @param string $url      Source URL (path).
+	 * @param int    $code     404 or 410.
+	 * @param int    $group_id Redirection group.
+	 * @return int|WP_Error New redirect ID.
+	 */
+	public static function create_error( $url, $code, $group_id ) {
+		$item = Red_Item::create(
+			array(
+				'url'         => $url,
+				'match_type'  => 'url',
+				'action_type' => 'error',
+				'action_code' => 410 === (int) $code ? 410 : 404,
+				'action_data' => array( 'url' => '' ),
+				'group_id'    => (int) $group_id,
+				'title'       => __( 'Added by Redirect Triage', 'bol-redirect-triage' ),
+			)
+		);
+		return is_wp_error( $item ) ? $item : (int) $item->get_id();
+	}
+
+	/**
 	 * Delete a redirect (used to undo one this plugin created).
 	 *
 	 * @param int $redirect_id Redirect ID.
@@ -290,6 +321,29 @@ class BOL_Redirect_Triage_Redirection {
 		if ( $item ) {
 			$item->delete();
 		}
+	}
+
+	/**
+	 * Update a redirect and set whether it's enabled. Red_Item::update()
+	 * ignores the enabled flag, so it's applied separately.
+	 *
+	 * @param Red_Item $item    Redirect.
+	 * @param array    $json    Details for update().
+	 * @param bool     $enabled Enabled afterwards.
+	 * @return true|WP_Error
+	 */
+	private static function save( $item, array $json, $enabled ) {
+		unset( $json['enabled'] );
+		$result = $item->update( $json );
+		if ( is_wp_error( $result ) ) {
+			return $result;
+		}
+		if ( $enabled && ! $item->is_enabled() ) {
+			$item->enable();
+		} elseif ( ! $enabled && $item->is_enabled() ) {
+			$item->disable();
+		}
+		return true;
 	}
 
 	/**

@@ -15,6 +15,7 @@ defined( 'ABSPATH' ) || exit;
  * - waiting:  an editor chose to keep pointing at an unpublished page; it
  *             resolves itself when that page is published.
  * - resolved: decided (redirected, published, or sent to a 404/410).
+ * - busy:     a decision is being applied right now (see claim()).
  *
  * phpcs:disable WordPress.DB.DirectDatabaseQuery -- a custom table; reads are per request and small.
  */
@@ -82,47 +83,108 @@ class BOL_Redirect_Triage_Store {
 	/**
 	 * Queue a URL, or refresh it when it's already queued and undecided.
 	 *
+	 * A refresh only changes the fields the new row supplies, so pasting a URL
+	 * that is already queued from Redirection keeps its link to that redirect.
+	 *
 	 * @param array $row url (required), source, redirect_id, target_post_id, hits.
-	 * @return string 'added', 'updated' or 'kept' (already decided).
+	 * @return string 'added', 'updated', 'kept' (already decided) or 'failed'.
 	 */
 	public static function add( array $row ) {
 		global $wpdb;
 		$table = self::table();
 		$url   = (string) $row['url'];
-		$hash  = md5( $url );
-		$now   = current_time( 'mysql', true );
+		if ( '' === $url || strlen( $url ) > 2000 ) {
+			return 'failed';
+		}
+		$hash = md5( $url );
+		$now  = current_time( 'mysql', true );
 
-		$existing = $wpdb->get_row( $wpdb->prepare( "SELECT id, status FROM {$table} WHERE url_hash = %s", $hash ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-		$fields   = array(
-			'source'         => isset( $row['source'] ) ? (string) $row['source'] : 'manual',
-			'redirect_id'    => isset( $row['redirect_id'] ) ? (int) $row['redirect_id'] : 0,
-			'target_post_id' => isset( $row['target_post_id'] ) ? (int) $row['target_post_id'] : 0,
-			'hits'           => isset( $row['hits'] ) ? (int) $row['hits'] : 0,
-			'updated_at'     => $now,
-		);
+		$fields = array();
+		foreach ( array( 'redirect_id', 'target_post_id', 'hits' ) as $key ) {
+			if ( isset( $row[ $key ] ) ) {
+				$fields[ $key ] = (int) $row[ $key ];
+			}
+		}
 
+		$existing = $wpdb->get_row( $wpdb->prepare( "SELECT id, status, source FROM {$table} WHERE url_hash = %s", $hash ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 		if ( $existing ) {
 			if ( 'pending' !== $existing->status ) {
 				return 'kept';
 			}
+			// A manual paste never downgrades a row that came from Redirection or the 404 log.
+			if ( isset( $row['source'] ) && 'manual' !== $row['source'] ) {
+				$fields['source'] = (string) $row['source'];
+			}
+			$fields['updated_at'] = $now;
 			$wpdb->update( $table, $fields, array( 'id' => (int) $existing->id ) );
 			return 'updated';
 		}
 
-		$wpdb->insert(
+		$inserted = $wpdb->insert(
 			$table,
 			array_merge(
+				array(
+					'redirect_id'    => 0,
+					'target_post_id' => 0,
+					'hits'           => 0,
+				),
 				$fields,
 				array(
 					'url'        => $url,
 					'url_hash'   => $hash,
+					'source'     => isset( $row['source'] ) ? (string) $row['source'] : 'manual',
 					'status'     => 'pending',
 					'history'    => '[]',
 					'created_at' => $now,
+					'updated_at' => $now,
 				)
 			)
 		);
-		return 'added';
+		return $inserted ? 'added' : 'failed';
+	}
+
+	/**
+	 * Take an undecided item for a decision, so two submissions can't both act
+	 * on it. Returns the status it had, or null when it was already taken or
+	 * decided.
+	 *
+	 * @param int $id Item ID.
+	 * @return string|null
+	 */
+	public static function claim( $id ) {
+		global $wpdb;
+		$item = self::get( $id );
+		if ( ! $item || ! in_array( $item->status, array( 'pending', 'waiting' ), true ) ) {
+			return null;
+		}
+		$taken = $wpdb->update(
+			self::table(),
+			array( 'status' => 'busy' ),
+			array(
+				'id'     => (int) $id,
+				'status' => $item->status,
+			)
+		);
+		return $taken ? $item->status : null;
+	}
+
+	/**
+	 * Hand back a claimed item unchanged (the decision failed).
+	 *
+	 * @param int    $id     Item ID.
+	 * @param string $status Status to restore.
+	 * @return void
+	 */
+	public static function release( $id, $status ) {
+		global $wpdb;
+		$wpdb->update(
+			self::table(),
+			array( 'status' => $status ),
+			array(
+				'id'     => (int) $id,
+				'status' => 'busy',
+			)
+		);
 	}
 
 	/**
@@ -275,7 +337,7 @@ class BOL_Redirect_Triage_Store {
 	}
 
 	/**
-	 * Pending or waiting items pointing at a post.
+	 * Undecided items pointing at a post (including one being decided now).
 	 *
 	 * @param int $post_id Post ID.
 	 * @return object[]
@@ -283,6 +345,6 @@ class BOL_Redirect_Triage_Store {
 	public static function for_post( $post_id ) {
 		global $wpdb;
 		$table = self::table();
-		return $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$table} WHERE target_post_id = %d AND status IN ('pending','waiting')", $post_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		return $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$table} WHERE target_post_id = %d AND status IN ('pending','waiting','busy')", $post_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 	}
 }

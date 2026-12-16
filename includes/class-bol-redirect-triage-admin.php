@@ -281,9 +281,11 @@ class BOL_Redirect_Triage_Admin {
 		echo '<td class="bol-rt-decide">';
 		$choices             = array( '' => __( 'Decide later', 'bol-redirect-triage' ) );
 		$choices['redirect'] = __( 'Redirect to…', 'bol-redirect-triage' );
-		if ( $post && 'publish' !== $post->post_status && 'trash' !== $post->post_status && current_user_can( 'publish_post', $post->ID ) ) {
-			$choices['publish'] = __( 'Publish that page', 'bol-redirect-triage' );
-			$choices['wait']    = __( 'Keep waiting for that page', 'bol-redirect-triage' );
+		if ( $post && 'publish' !== $post->post_status && 'trash' !== $post->post_status ) {
+			if ( current_user_can( 'publish_post', $post->ID ) && ! BOL_Redirect_Triage::is_future_dated( $post ) ) {
+				$choices['publish'] = __( 'Publish that page', 'bol-redirect-triage' );
+			}
+			$choices['wait'] = __( 'Keep waiting for that page', 'bol-redirect-triage' );
 		}
 		$choices['gone404'] = __( 'Show the 404 page', 'bol-redirect-triage' );
 		$choices['gone410'] = __( 'Gone for good (410)', 'bol-redirect-triage' );
@@ -451,7 +453,9 @@ class BOL_Redirect_Triage_Admin {
 		foreach ( $items as $id => $fields ) {
 			$id     = (int) $id;
 			$action = isset( $fields['action'] ) ? sanitize_key( $fields['action'] ) : '';
-			$target = isset( $fields['target'] ) ? trim( sanitize_text_field( $fields['target'] ) ) : '';
+			// Not sanitize_text_field(): it strips %XX sequences out of URLs.
+			// clean_target() and Redirection's sanitiser validate it instead.
+			$target = isset( $fields['target'] ) ? trim( wp_check_invalid_utf8( (string) $fields['target'] ) ) : '';
 			$post   = isset( $fields['post_id'] ) ? absint( $fields['post_id'] ) : 0;
 
 			// A target typed or picked with no choice made means "redirect".
@@ -499,7 +503,8 @@ class BOL_Redirect_Triage_Admin {
 			$result = BOL_Redirect_Triage::import_404s( $min );
 			$this->save_setting( 'min_404_hits', max( 1, $min ) );
 		} elseif ( isset( $_POST['source_list'] ) ) {
-			$result = BOL_Redirect_Triage::import_list( isset( $_POST['list'] ) ? sanitize_textarea_field( wp_unslash( $_POST['list'] ) ) : '' );
+			// Each line is validated by clean_target(); sanitize_textarea_field() would strip %XX from URLs.
+			$result = BOL_Redirect_Triage::import_list( isset( $_POST['list'] ) ? wp_check_invalid_utf8( wp_unslash( $_POST['list'] ) ) : '' ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
 		} else {
 			$result = BOL_Redirect_Triage::import_unpublished();
 		}
@@ -512,10 +517,15 @@ class BOL_Redirect_Triage_Admin {
 			$result['updated'],
 			$result['kept']
 		);
-		$fail = ! empty( $result['invalid'] )
+		$fail = array();
+		if ( ! empty( $result['invalid'] ) ) {
 			/* translators: %d: number of lines. */
-			? array( sprintf( __( '%d lines weren\'t paths or URLs on this site.', 'bol-redirect-triage' ), $result['invalid'] ) )
-			: array();
+			$fail[] = sprintf( __( '%d lines weren\'t paths or URLs on this site.', 'bol-redirect-triage' ), $result['invalid'] );
+		}
+		if ( ! empty( $result['failed'] ) ) {
+			/* translators: %d: number of URLs. */
+			$fail[] = sprintf( __( '%d URLs couldn\'t be queued (too long, or added at the same moment by someone else).', 'bol-redirect-triage' ), $result['failed'] );
+		}
 		// Back to the queue when something was added; stay on the tab otherwise.
 		$this->back( array( $message ), $fail, $result['added'] || $result['updated'] ? 'triage' : 'add' );
 	}

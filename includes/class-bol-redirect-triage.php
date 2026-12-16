@@ -77,13 +77,14 @@ class BOL_Redirect_Triage {
 	/**
 	 * Queue every enabled redirect whose target isn't published.
 	 *
-	 * @return array{added:int,updated:int,kept:int}
+	 * @return array{added:int,updated:int,kept:int,failed:int}
 	 */
 	public static function import_unpublished() {
 		$result = array(
 			'added'   => 0,
 			'updated' => 0,
 			'kept'    => 0,
+			'failed'  => 0,
 		);
 		foreach ( BOL_Redirect_Triage_Redirection::unpublished_targets() as $row ) {
 			$row['source'] = 'redirection';
@@ -97,13 +98,14 @@ class BOL_Redirect_Triage {
 	 *
 	 * @param int $min_hits Minimum hits.
 	 * @param int $limit    Maximum URLs.
-	 * @return array{added:int,updated:int,kept:int}
+	 * @return array{added:int,updated:int,kept:int,failed:int}
 	 */
 	public static function import_404s( $min_hits, $limit = 200 ) {
 		$result = array(
 			'added'   => 0,
 			'updated' => 0,
 			'kept'    => 0,
+			'failed'  => 0,
 		);
 		foreach ( BOL_Redirect_Triage_Redirection::top_404s( $min_hits, $limit ) as $row ) {
 			$row['source'] = '404';
@@ -116,13 +118,14 @@ class BOL_Redirect_Triage {
 	 * Queue URLs given by hand, one per line.
 	 *
 	 * @param string $text Lines of paths or URLs on this site.
-	 * @return array{added:int,updated:int,kept:int,invalid:int}
+	 * @return array{added:int,updated:int,kept:int,failed:int,invalid:int}
 	 */
 	public static function import_list( $text ) {
 		$result = array(
 			'added'   => 0,
 			'updated' => 0,
 			'kept'    => 0,
+			'failed'  => 0,
 			'invalid' => 0,
 		);
 		$host   = BOL_Redirect_Triage_Redirection::home_host();
@@ -162,22 +165,44 @@ class BOL_Redirect_Triage {
 		}
 
 		switch ( $action ) {
-			case 'redirect':
-				return self::redirect( $item, $args );
-			case 'publish':
-				return self::publish( $item );
-			case 'wait':
-				BOL_Redirect_Triage_Store::decide( $item->id, 'waiting', array( 'action' => 'wait' ) );
-				return __( 'Left pointing at the unpublished page. It will clear itself when that page is published.', 'bol-redirect-triage' );
-			case 'gone':
-				return self::gone( $item, isset( $args['code'] ) ? (int) $args['code'] : 404 );
 			case 'skip':
 				BOL_Redirect_Triage_Store::skip( $item->id );
 				return __( 'Moved to the back of the queue.', 'bol-redirect-triage' );
 			case 'undo':
 				return self::undo( $item );
+			case 'redirect':
+			case 'publish':
+			case 'wait':
+			case 'gone':
+				break;
+			default:
+				return new WP_Error( 'bol_rt_action', __( 'Unknown action.', 'bol-redirect-triage' ) );
 		}
-		return new WP_Error( 'bol_rt_action', __( 'Unknown action.', 'bol-redirect-triage' ) );
+
+		// Take the item first, so a double submission can't act twice.
+		$was = BOL_Redirect_Triage_Store::claim( $item->id );
+		if ( null === $was ) {
+			return new WP_Error( 'bol_rt_decided', __( 'That item has already been decided.', 'bol-redirect-triage' ) );
+		}
+
+		switch ( $action ) {
+			case 'redirect':
+				$result = self::redirect( $item, $args );
+				break;
+			case 'publish':
+				$result = self::publish( $item );
+				break;
+			case 'gone':
+				$result = self::gone( $item, isset( $args['code'] ) ? (int) $args['code'] : 404 );
+				break;
+			default:
+				BOL_Redirect_Triage_Store::decide( $item->id, 'waiting', array( 'action' => 'wait' ) );
+				$result = __( 'Left pointing at the unpublished page. It will clear itself when that page is published.', 'bol-redirect-triage' );
+		}
+
+		// Anything that didn't record a decision hands the item back as it was.
+		BOL_Redirect_Triage_Store::release( $item->id, $was );
+		return $result;
 	}
 
 	/**
@@ -260,6 +285,10 @@ class BOL_Redirect_Triage {
 		if ( ! current_user_can( 'publish_post', $post->ID ) ) {
 			return new WP_Error( 'bol_rt_cap', __( 'You can\'t publish that page.', 'bol-redirect-triage' ) );
 		}
+		if ( self::is_future_dated( $post ) ) {
+			// WordPress would schedule it rather than publish it.
+			return new WP_Error( 'bol_rt_future', __( 'That page is dated in the future, so WordPress would schedule it instead of publishing it. Change its date in the editor, or keep waiting.', 'bol-redirect-triage' ) );
+		}
 		if ( 'publish' !== $post->post_status ) {
 			$result = wp_update_post(
 				array(
@@ -271,6 +300,9 @@ class BOL_Redirect_Triage {
 			if ( is_wp_error( $result ) ) {
 				return $result;
 			}
+		}
+		if ( 'publish' !== get_post_status( $post->ID ) ) {
+			return new WP_Error( 'bol_rt_not_published', __( 'WordPress didn\'t publish that page. Open it in the editor to see why.', 'bol-redirect-triage' ) );
 		}
 		// on_publish() has recorded the decision for every item pointing here.
 		/* translators: %s: post title. */
@@ -296,11 +328,32 @@ class BOL_Redirect_Triage {
 			if ( is_wp_error( $result ) ) {
 				return $result;
 			}
+		} elseif ( 410 === $code ) {
+			// No redirect yet: a 404 needs nothing, but a 410 has to be made.
+			$new = BOL_Redirect_Triage_Redirection::create_error( $item->url, 410, self::group_for_new() );
+			if ( is_wp_error( $new ) ) {
+				return $new;
+			}
+			$entry['created'] = $new;
 		}
 		BOL_Redirect_Triage_Store::decide( $item->id, 'resolved', $entry );
 		return 410 === $code
 			? __( 'Now answers "410 Gone".', 'bol-redirect-triage' )
 			: __( 'Now shows the site\'s 404 page.', 'bol-redirect-triage' );
+	}
+
+	/**
+	 * Whether publishing a post now would schedule it instead.
+	 *
+	 * @param WP_Post $post Post.
+	 * @return bool
+	 */
+	public static function is_future_dated( $post ) {
+		if ( 'future' === $post->post_status ) {
+			return true;
+		}
+		$gmt = $post->post_date_gmt;
+		return $gmt && '0000-00-00 00:00:00' !== $gmt && strtotime( $gmt . ' UTC' ) > time();
 	}
 
 	/**
@@ -333,12 +386,17 @@ class BOL_Redirect_Triage {
 			if ( ! current_user_can( 'edit_post', $last['post_id'] ) ) {
 				return new WP_Error( 'bol_rt_cap', __( 'You can\'t unpublish that page.', 'bol-redirect-triage' ) );
 			}
-			wp_update_post(
+			$previous = ! empty( $last['previous_status'] ) && 'future' !== $last['previous_status'] ? $last['previous_status'] : 'draft';
+			$reverted = wp_update_post(
 				array(
 					'ID'          => (int) $last['post_id'],
-					'post_status' => ! empty( $last['previous_status'] ) ? $last['previous_status'] : 'draft',
-				)
+					'post_status' => $previous,
+				),
+				true
 			);
+			if ( is_wp_error( $reverted ) ) {
+				return $reverted;
+			}
 			// Other URLs that were resolved by the same publish go back too.
 			foreach ( BOL_Redirect_Triage_Store::resolved_by_publish( (int) $last['post_id'] ) as $other ) {
 				if ( (int) $other->id !== (int) $item->id ) {
