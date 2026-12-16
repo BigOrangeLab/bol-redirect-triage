@@ -1,0 +1,37 @@
+{
+	"name": "bigorangelab/bol-redirect-triage",
+	"description": "Work through a queue of old URLs a few at a time and decide where each should redirect, writing the result to the Redirection plugin.",
+	"type": "wordpress-plugin",
+	"license": "GPL-2.0-or-later",
+	"require": {
+		"php": ">=7.4"
+	},
+	"require-dev": {
+		"wp-coding-standards/wpcs": "^3.1",
+		"phpcompatibility/phpcompatibility-wp": "^2.1",
+		"dealerdirect/phpcodesniffer-composer-installer": "^1.0"
+	},
+	"scripts": {
+		"lint": "phpcs --standard=./.phpcs.xml",
+		"format": "phpcbf --standard=./.phpcs.xml",
+		"syntax": "find . -name '*.php' -not -path './vendor/*' -print0 | xargs -0 -n1 php -l > /dev/null",
+		"test": "php tests/run.php",
+		"check": [
+			"@syntax",
+			"@lint",
+			"@test"
+		]
+	},
+	"config": {
+		"allow-plugins": {
+			"dealerdirect/phpcodesniffer-composer-installer": true
+		}
+	},
+	"scripts-descriptions": {
+		"lint": "Check coding standards (WordPress-Extra, WordPress-Docs, PHPCompatibilityWP).",
+		"format": "Fix what PHPCS can fix automatically.",
+		"syntax": "php -l every PHP file.",
+		"test": "Run the unit tests (no WordPress needed).",
+		"check": "Everything CI runs."
+	}
+}

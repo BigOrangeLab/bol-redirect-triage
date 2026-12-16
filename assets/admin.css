@@ -1,0 +1,103 @@
+.bol-rt-counts {
+	font-size: 14px;
+}
+
+.bol-rt-batch td {
+	vertical-align: top;
+}
+
+.bol-rt-old {
+	width: 32%;
+}
+
+.bol-rt-now {
+	width: 22%;
+}
+
+.bol-rt-url {
+	display: inline-block;
+	word-break: break-all;
+	background: transparent;
+	padding: 0;
+}
+
+.bol-rt-meta,
+.bol-rt-status {
+	color: #646970;
+	font-size: 12px;
+}
+
+.bol-rt-links {
+	margin-top: 4px;
+	font-size: 12px;
+}
+
+.bol-rt-choice {
+	display: inline-block;
+	margin: 0 12px 6px 0;
+	white-space: nowrap;
+}
+
+.bol-rt-target {
+	position: relative;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin-top: 4px;
+}
+
+.bol-rt-target[hidden] {
+	display: none;
+}
+
+.bol-rt-target .bol-rt-search {
+	flex: 1 1 260px;
+	width: auto;
+}
+
+.bol-rt-results {
+	position: absolute;
+	top: 100%;
+	left: 0;
+	right: 0;
+	z-index: 100;
+	margin: 2px 0 0;
+	max-height: 320px;
+	overflow-y: auto;
+	background: #fff;
+	border: 1px solid #8c8f94;
+	border-radius: 4px;
+	box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
+}
+
+.bol-rt-results li {
+	margin: 0;
+	padding: 6px 10px;
+	cursor: pointer;
+}
+
+.bol-rt-results li[aria-selected="true"],
+.bol-rt-results li[role="option"]:hover {
+	background: #f0f6fc;
+}
+
+.bol-rt-results .bol-rt-msg {
+	color: #646970;
+	cursor: default;
+}
+
+.bol-rt-r-title {
+	display: block;
+	font-weight: 600;
+}
+
+.bol-rt-r-meta {
+	display: block;
+	color: #646970;
+	font-size: 12px;
+	word-break: break-all;
+}
+
+.bol-rt-import p {
+	margin: 0.6em 0;
+}
