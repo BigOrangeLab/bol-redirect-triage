@@ -127,6 +127,54 @@ class BOL_Redirect_Triage_CLI {
 	}
 
 	/**
+	 * Look up Internet Archive captures for queued URLs ahead of time, so the
+	 * admin screen shows them straight from the cache.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--limit=<n>]
+	 * : How many pending URLs, most-visited first.
+	 * ---
+	 * default: 100
+	 * ---
+	 *
+	 * [--pause=<seconds>]
+	 * : Pause between lookups, to go easy on the Archive.
+	 * ---
+	 * default: 1
+	 * ---
+	 *
+	 * @param array $args  Positional args.
+	 * @param array $assoc Options.
+	 * @return void
+	 *
+	 * @subcommand archive-warm
+	 */
+	public function archive_warm( $args, $assoc ) {
+		$tally = array(
+			'cached'  => 0,
+			'capture' => 0,
+			'none'    => 0,
+			'failed'  => 0,
+		);
+		foreach ( BOL_Redirect_Triage_Store::batch( (int) $assoc['limit'] ) as $item ) {
+			$result = BOL_Redirect_Triage_Archive::for_item( $item );
+			if ( ! empty( $result['cached'] ) ) {
+				++$tally['cached'];
+				continue;
+			}
+			if ( ! empty( $result['error'] ) ) {
+				++$tally['failed'];
+				WP_CLI::debug( $item->url . ': ' . $result['detail'] );
+			} else {
+				++$tally[ $result['available'] ? 'capture' : 'none' ];
+			}
+			sleep( max( 0, (int) $assoc['pause'] ) );
+		}
+		WP_CLI::success( sprintf( 'Already cached %d, found %d, no capture %d, failed %d (run again to retry failures).', $tally['cached'], $tally['capture'], $tally['none'], $tally['failed'] ) );
+	}
+
+	/**
 	 * Counts by status.
 	 *
 	 * @return void
