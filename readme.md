@@ -11,6 +11,20 @@ time to fix them in one sitting.
 Requires Redirection (WordPress won't activate this plugin without it),
 WordPress 6.7+ and PHP 7.4+.
 
+## Try it
+
+[**Open a live demo in WordPress Playground**](https://playground.wordpress.net/?blueprint-url=https://raw.githubusercontent.com/BigOrangeLab/bol-redirect-triage/main/.wordpress-org/blueprints/blueprint.json):
+a throwaway WordPress in your browser, nothing to install. It sets up a small
+bakery site that has just been migrated: launch redirects pointing at pages
+still in draft, and old addresses piling up in the 404 log. Redirection is
+installed, the queue is filled, and you land on **Tools → Redirect Triage**
+signed in as admin. Every decision you make is real (and can be undone); the
+site disappears when you close the tab.
+
+The blueprint is in [`.wordpress-org/blueprints/blueprint.json`](.wordpress-org/blueprints/blueprint.json).
+(Playground loads the plugin from this repository, so the link needs the
+repository to be public.)
+
 ## Where it lives
 
 **Tools → Redirect Triage**, for anyone who can manage Redirection (the

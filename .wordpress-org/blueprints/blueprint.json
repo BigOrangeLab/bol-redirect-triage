@@ -1,0 +1,57 @@
+{
+	"$schema": "https://playground.wordpress.net/blueprint-schema.json",
+	"meta": {
+		"title": "BOL Redirect Triage demo",
+		"author": "Big Orange Lab",
+		"description": "A just-migrated bakery site with redirects to unpublished pages and a 404 log, queued in Redirect Triage."
+	},
+	"landingPage": "/wp-admin/tools.php?page=bol-redirect-triage",
+	"preferredVersions": {
+		"php": "8.3",
+		"wp": "latest"
+	},
+	"steps": [
+		{
+			"step": "login"
+		},
+		{
+			"step": "setSiteOptions",
+			"options": {
+				"blogname": "Hearth & Grain Bakery",
+				"blogdescription": "Demo site for BOL Redirect Triage",
+				"permalink_structure": "/%postname%/"
+			}
+		},
+		{
+			"step": "installPlugin",
+			"pluginData": {
+				"resource": "wordpress.org/plugins",
+				"slug": "redirection"
+			},
+			"options": {
+				"activate": true
+			}
+		},
+		{
+			"step": "installPlugin",
+			"pluginData": {
+				"resource": "git:directory",
+				"url": "https://github.com/BigOrangeLab/bol-redirect-triage",
+				"ref": "main",
+				"refType": "branch",
+				"path": "/"
+			},
+			"options": {
+				"activate": true,
+				"targetFolderName": "bol-redirect-triage"
+			}
+		},
+		{
+			"step": "runPHP",
+			"progress": {
+				"caption": "Adding demo redirects and 404s"
+			},
+			"code": "<?php\nrequire '/wordpress/wp-load.php';\n\n// Redirection normally creates its tables in its setup wizard; do it here.\nif ( class_exists( '\\Redirection\\Database\\Schema\\Latest' ) ) {\n\t( new \\Redirection\\Database\\Schema\\Latest() )->install();\n}\nred_set_options( array( 'monitor_post' => 0, 'log_404s' => 1 ) );\n\n// A small site that has just moved from an old CMS: some pages are live,\n// some are still drafts that launch redirects already point at.\n$page = function ( $title, $status, $content ) {\n\treturn wp_insert_post( array(\n\t\t'post_type'    => 'page',\n\t\t'post_title'   => $title,\n\t\t'post_status'  => $status,\n\t\t'post_content' => '<!-- wp:paragraph --><p>' . $content . '</p><!-- /wp:paragraph -->',\n\t) );\n};\n$about     = $page( 'About the Bakery', 'publish', 'Family-run since 1998.' );\n$recipes   = $page( 'Recipes', 'publish', 'Breads, pastries and starters to bake at home.' );\n$contact   = $page( 'Visit Us', 'publish', 'Open Tuesday to Sunday, 7am to 3pm.' );\n$classes   = $page( 'Baking Classes', 'publish', 'Small-group classes every month.' );\n$sourdough = $page( 'Sourdough Starter Guide', 'draft', 'How to feed and keep a starter.' );\n$history   = $page( 'Our History', 'draft', 'From a market stall to a neighborhood bakery.' );\n$wholesale = $page( 'Wholesale Orders', 'draft', 'Bread for cafes and restaurants.' );\n$glutenfree = $page( 'Gluten-Free Baking', 'pending', 'Recipes without wheat.' );\n\n$group = (int) $GLOBALS['wpdb']->get_var( \"SELECT id FROM {$GLOBALS['wpdb']->prefix}redirection_groups ORDER BY id LIMIT 1\" );\n$redirect = function ( $from, $to, $hits ) use ( $group ) {\n\tglobal $wpdb;\n\t$item = Red_Item::create( array(\n\t\t'url'         => $from,\n\t\t'match_type'  => 'url',\n\t\t'action_type' => 'url',\n\t\t'action_code' => 301,\n\t\t'action_data' => array( 'url' => $to ),\n\t\t'group_id'    => $group,\n\t\t'title'       => 'Launch redirect',\n\t) );\n\tif ( ! is_wp_error( $item ) ) {\n\t\t$wpdb->update( $wpdb->prefix . 'redirection_items', array( 'last_count' => $hits ), array( 'id' => $item->get_id() ) );\n\t}\n};\n// Launch redirects to pages that aren't published yet: these 404 today.\n$redirect( '/sourdough-starter', '/?p=' . $sourdough, 412 );\n$redirect( '/about/our-story', '/?page_id=' . $history, 187 );\n$redirect( '/wholesale', '/?p=' . $wholesale, 96 );\n$redirect( '/recipes/gluten-free', '/?p=' . $glutenfree, 58 );\n// Launch redirects that already work (not queued).\n$redirect( '/about-us', '/about-the-bakery/', 230 );\n$redirect( '/contact-us', '/visit-us/', 140 );\n\n// Old addresses nobody redirected, as they'd appear in Redirection's 404 log.\nglobal $wpdb;\n$agents = array(\n\t'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15',\n\t'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36',\n\t'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148',\n\t'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)',\n);\n$referrers = array( 'https://www.google.com/', 'https://www.bing.com/', 'https://www.facebook.com/', '' );\n$misses = array(\n\t'/blog/2019/03/rye-bread-basics'   => 64,\n\t'/shop/gift-cards'                 => 41,\n\t'/events/summer-fair-2024'         => 33,\n\t'/recipes/category/pastry'         => 27,\n\t'/classes/sign-up.html'            => 22,\n\t'/menu.pdf'                        => 21,\n\t'/blog/2018/11/holiday-hours'      => 12, // Below the default threshold of 20.\n\t'/staff/marta'                     => 6,\n\t'/?p=' . $sourdough                => 15, // Visitors following a redirect above; left out on import.\n);\n$n = 0;\nforeach ( $misses as $url => $count ) {\n\tfor ( $i = 0; $i < $count; $i++ ) {\n\t\t$wpdb->insert( $wpdb->prefix . 'redirection_404', array(\n\t\t\t'created'   => gmdate( 'Y-m-d H:i:s', time() - ( ++$n * 997 ) % ( 21 * DAY_IN_SECONDS ) ),\n\t\t\t'url'       => $url,\n\t\t\t'domain'    => wp_parse_url( home_url(), PHP_URL_HOST ),\n\t\t\t'agent'     => $agents[ $n % count( $agents ) ],\n\t\t\t'referrer'  => $referrers[ $n % count( $referrers ) ],\n\t\t\t'http_code' => 404,\n\t\t\t'request_method' => 'GET',\n\t\t\t'ip'        => '203.0.113.' . ( $n % 250 + 1 ),\n\t\t) );\n\t}\n}\n\n// Plugin settings: where the old site lived, and when it was replaced.\nupdate_option( 'bol_redirect_triage_settings', array(\n\t'batch_size'   => 10,\n\t'group_id'     => $group,\n\t'archive_base' => 'https://wordpress.org',\n\t'min_404_hits' => 20,\n\t'archive_date' => gmdate( 'Y-m-d', time() - 30 * DAY_IN_SECONDS ),\n) );\n\n// Fill the queue the way an admin would from Tools -> Redirect Triage -> Add URLs.\nBOL_Redirect_Triage_Store::install();\nBOL_Redirect_Triage::import_unpublished();\nBOL_Redirect_Triage::import_404s( 20 );\n"
+		}
+	]
+}
