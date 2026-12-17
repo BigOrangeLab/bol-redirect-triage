@@ -31,7 +31,8 @@ class BOL_Redirect_Triage_Proposal_Schema {
 
 	/**
 	 * Action types and the fields each one requires (besides "type").
-	 * Value types: int = positive integer, str = non-empty string,
+	 * Value types: int = positive integer, str = non-empty string (trimmed),
+	 * raw = non-blank string kept exactly (spaces matter in a search),
 	 * any = string, number, boolean, or array of those.
 	 */
 	const ACTIONS = array(
@@ -55,7 +56,7 @@ class BOL_Redirect_Triage_Proposal_Schema {
 		),
 		'replace'     => array(
 			'post_id' => 'int',
-			'search'  => 'str',
+			'search'  => 'raw',
 			'value'   => 'any',
 		),
 		'alt_text'    => array(
@@ -154,11 +155,11 @@ class BOL_Redirect_Triage_Proposal_Schema {
 					return array( null, sprintf( '"%s" must be a positive integer', $field ) );
 				}
 				$value = (int) $value;
-			} elseif ( 'str' === $kind ) {
+			} elseif ( 'str' === $kind || 'raw' === $kind ) {
 				if ( ! is_string( $value ) || '' === trim( $value ) ) {
 					return array( null, sprintf( '"%s" must be a non-empty string', $field ) );
 				}
-				$value = trim( $value );
+				$value = 'str' === $kind ? trim( $value ) : $value;
 			} elseif ( ! self::is_value( $value ) ) {
 				return array( null, sprintf( '"%s" must be a string, number, boolean or array', $field ) );
 			}

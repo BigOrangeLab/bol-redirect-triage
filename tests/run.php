@@ -87,6 +87,8 @@ list( $a, $e ) = $S::action( array( 'type' => 'option', 'name' => 'blogdescripti
 check( '' === $e, 'boolean option value accepted' );
 list( $a, $e ) = $S::action( array( 'type' => 'replace', 'post_id' => 3, 'search' => 'http://old/x.pdf', 'value' => '' ) );
 check( '' === $e && '' === $a['value'], 'replace with empty string accepted' );
+list( $a, $e ) = $S::action( array( 'type' => 'replace', 'post_id' => 3, 'search' => ' old ', 'value' => ' new ' ) );
+check( '' === $e && ' old ' === $a['search'], 'replace search kept exactly, spaces included' );
 list( $a, $e ) = $S::action( array( 'type' => 'replace', 'post_id' => 3, 'search' => '   ', 'value' => 'x' ) );
 check( null === $a, 'blank search refused' );
 list( $a, $e ) = $S::action( array( 'type' => 'redirect', 'source' => 'old/page', 'value' => '/new/' ) );

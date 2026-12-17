@@ -16,17 +16,25 @@ defined( 'ABSPATH' ) || exit;
  *             site applies approvals separately).
  * - applied:  its actions ran; the undo data is stored.
  * - rejected: a reviewer said no.
- * - failed:   approved, but applying it failed; nothing was left half done.
- * - busy:     being changed right now (see claim()).
+ * - failed:   approved, but applying it failed; its changes were reversed.
+ * - partial:  a reversal failed part way: some changes are still on the
+ *             site, and undo_data holds exactly those. Only undo (retrying
+ *             the reversal) is allowed.
+ * - busy:     being changed right now (see claim()). held_from keeps the
+ *             status it was claimed from, so a request that dies mid-change
+ *             (timeout, fatal) is put back after STALE seconds.
  *
  * phpcs:disable WordPress.DB.DirectDatabaseQuery -- a custom table; reads are per request and small.
  * phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from $wpdb->prefix.
  */
 class BOL_Redirect_Triage_Proposal_Store {
 
-	const DB_VERSION        = 1;
+	const DB_VERSION        = 2;
 	const DB_VERSION_OPTION = 'bol_redirect_triage_proposals_db_version';
-	const STATUSES          = array( 'pending', 'approved', 'applied', 'rejected', 'failed' );
+	const STATUSES          = array( 'pending', 'approved', 'applied', 'rejected', 'failed', 'partial', 'busy' );
+
+	/** Seconds after which a busy row is assumed abandoned. */
+	const STALE = 600;
 
 	/**
 	 * Table name.
@@ -59,6 +67,7 @@ class BOL_Redirect_Triage_Proposal_Store {
 				context longtext,
 				actions longtext NOT NULL,
 				status varchar(20) NOT NULL DEFAULT 'pending',
+				held_from varchar(20) NOT NULL DEFAULT '',
 				undo_data longtext,
 				message text,
 				history longtext,
@@ -87,7 +96,9 @@ class BOL_Redirect_Triage_Proposal_Store {
 	 * Add a validated proposal (see BOL_Redirect_Triage_Proposal_Schema).
 	 *
 	 * @param array $proposal Clean proposal.
-	 * @return int|null New ID, or null when its key is already queued.
+	 * @return int|null|false New ID; null when its key is already queued
+	 *                        (keys are unique, case-insensitive); false when
+	 *                        the database refused it.
 	 */
 	public static function add( array $proposal ) {
 		global $wpdb;
@@ -118,7 +129,7 @@ class BOL_Redirect_Triage_Proposal_Store {
 				'updated_at' => $now,
 			)
 		);
-		return $ok ? (int) $wpdb->insert_id : null;
+		return $ok ? (int) $wpdb->insert_id : false;
 	}
 
 	/**
@@ -182,7 +193,7 @@ class BOL_Redirect_Triage_Proposal_Store {
 		$table = self::table();
 		return array_map(
 			array( __CLASS__, 'decode' ),
-			$wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$table} WHERE status IN ('approved','applied','rejected','failed') ORDER BY updated_at DESC, id DESC LIMIT %d", $limit ) )
+			$wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$table} WHERE status IN ('approved','applied','rejected','failed','partial') ORDER BY updated_at DESC, id DESC LIMIT %d", $limit ) )
 		);
 	}
 
@@ -215,7 +226,7 @@ class BOL_Redirect_Triage_Proposal_Store {
 	/**
 	 * Pending count per group.
 	 *
-	 * @return array<string,array{pending:int,high:int}>
+	 * @return array<int,array{group:string,pending:int,high:int}> A list, so numeric group names stay strings.
 	 */
 	public static function pending_groups() {
 		global $wpdb;
@@ -233,7 +244,11 @@ class BOL_Redirect_Triage_Proposal_Store {
 				$groups[ $row->grp ]['high'] += (int) $row->n;
 			}
 		}
-		return $groups;
+		$list = array();
+		foreach ( $groups as $group => $n ) {
+			$list[] = array_merge( array( 'group' => (string) $group ), $n );
+		}
+		return $list;
 	}
 
 	/**
@@ -245,13 +260,18 @@ class BOL_Redirect_Triage_Proposal_Store {
 	 */
 	public static function claim( $id, array $from ) {
 		global $wpdb;
+		self::recover_stale();
 		$item = self::get( $id );
 		if ( ! $item || ! in_array( $item->status, $from, true ) ) {
 			return null;
 		}
 		$taken = $wpdb->update(
 			self::table(),
-			array( 'status' => 'busy' ),
+			array(
+				'status'     => 'busy',
+				'held_from'  => $item->status,
+				'updated_at' => current_time( 'mysql', true ),
+			),
 			array(
 				'id'     => (int) $id,
 				'status' => $item->status,
@@ -261,19 +281,35 @@ class BOL_Redirect_Triage_Proposal_Store {
 	}
 
 	/**
+	 * Put back rows left busy by a request that never finished.
+	 *
+	 * @return int How many.
+	 */
+	public static function recover_stale() {
+		global $wpdb;
+		$table = self::table();
+		return (int) $wpdb->query(
+			$wpdb->prepare(
+				"UPDATE {$table} SET status = held_from, held_from = '' WHERE status = 'busy' AND held_from <> '' AND updated_at < %s",
+				gmdate( 'Y-m-d H:i:s', time() - self::STALE )
+			)
+		);
+	}
+
+	/**
 	 * Record a change of state, appending to the history.
 	 *
 	 * @param int    $id      ID.
 	 * @param string $status  New status.
 	 * @param array  $entry   History entry (user and time are added).
 	 * @param array  $fields  Other columns to set: actions, undo (arrays), message (string).
-	 * @return void
+	 * @return bool False when the row couldn't be written (e.g. a value JSON can't encode).
 	 */
 	public static function update( $id, $status, array $entry, array $fields = array() ) {
 		global $wpdb;
 		$item = self::get( $id );
 		if ( ! $item ) {
-			return;
+			return false;
 		}
 		$history   = $item->history;
 		$history[] = array_merge(
@@ -285,6 +321,7 @@ class BOL_Redirect_Triage_Proposal_Store {
 		);
 		$data      = array(
 			'status'     => $status,
+			'held_from'  => 'busy' === $status ? $item->held_from : '',
 			'history'    => wp_json_encode( $history ),
 			'updated_at' => current_time( 'mysql', true ),
 		);
@@ -294,12 +331,15 @@ class BOL_Redirect_Triage_Proposal_Store {
 		) as $field => $column ) {
 			if ( array_key_exists( $field, $fields ) ) {
 				$data[ $column ] = null === $fields[ $field ] ? null : wp_json_encode( $fields[ $field ] );
+				if ( false === $data[ $column ] ) {
+					return false;
+				}
 			}
 		}
 		if ( array_key_exists( 'message', $fields ) ) {
 			$data['message'] = (string) $fields['message'];
 		}
-		$wpdb->update( self::table(), $data, array( 'id' => (int) $id ) );
+		return false !== $wpdb->update( self::table(), $data, array( 'id' => (int) $id ) );
 	}
 
 	/**
@@ -313,7 +353,10 @@ class BOL_Redirect_Triage_Proposal_Store {
 		global $wpdb;
 		$wpdb->update(
 			self::table(),
-			array( 'status' => $status ),
+			array(
+				'status'    => $status,
+				'held_from' => '',
+			),
 			array(
 				'id'     => (int) $id,
 				'status' => 'busy',

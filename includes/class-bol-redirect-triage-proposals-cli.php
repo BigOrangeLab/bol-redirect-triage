@@ -8,7 +8,7 @@
 defined( 'ABSPATH' ) || exit;
 
 /**
- * Queue, list, decide and export proposals.
+ * Queue, list and decide proposals. (Export is on the Proposals tab.)
  *
  * Use WP-CLI's global --user so permission checks pass and the history
  * records who did it.
@@ -109,7 +109,7 @@ class BOL_Redirect_Triage_Proposals_CLI {
 	 * ## OPTIONS
 	 *
 	 * [--status=<status>]
-	 * : pending, approved, applied, rejected or failed.
+	 * : pending, approved, applied, rejected, failed, partial or busy.
 	 * ---
 	 * default: pending
 	 * ---
@@ -131,6 +131,7 @@ class BOL_Redirect_Triage_Proposals_CLI {
 	 */
 	public function list_( $args, $assoc ) {
 		BOL_Redirect_Triage_Proposal_Store::maybe_install();
+		BOL_Redirect_Triage_Proposal_Store::recover_stale();
 		$items = BOL_Redirect_Triage_Proposal_Store::in_status( $assoc['status'], 0, isset( $assoc['group'] ) ? $assoc['group'] : null );
 		$rows  = array();
 		foreach ( $items as $item ) {
@@ -165,6 +166,7 @@ class BOL_Redirect_Triage_Proposals_CLI {
 	 * @return void
 	 */
 	public function decide( $args, $assoc ) {
+		BOL_Redirect_Triage_Proposal_Store::maybe_install();
 		list( $id, $decision ) = $args;
 		$result                = BOL_Redirect_Triage_Proposals::decide(
 			(int) $id,
@@ -195,11 +197,18 @@ class BOL_Redirect_Triage_Proposals_CLI {
 	 * @return void
 	 */
 	public function approve_group( $args, $assoc ) {
-		$result = BOL_Redirect_Triage_Proposals::approve_group( $args[0], isset( $assoc['confidence'] ) ? $assoc['confidence'] : '' );
-		foreach ( $result['fail'] as $line ) {
-			WP_CLI::warning( $line );
-		}
-		WP_CLI::success( sprintf( '%d approved, %d not.', count( $result['done'] ), count( $result['fail'] ) ) );
+		BOL_Redirect_Triage_Proposal_Store::maybe_install();
+		$confidence = isset( $assoc['confidence'] ) ? $assoc['confidence'] : '';
+		$done       = 0;
+		do {
+			$result = BOL_Redirect_Triage_Proposals::approve_group( $args[0], $confidence );
+			foreach ( $result['fail'] as $line ) {
+				WP_CLI::warning( $line );
+			}
+			$done += count( $result['done'] );
+			// Stop when a batch makes no progress (everything left fails).
+		} while ( $result['left'] && $result['done'] );
+		WP_CLI::success( sprintf( '%d approved; %d still pending in the group.', $done, $result['left'] ) );
 	}
 
 	/**

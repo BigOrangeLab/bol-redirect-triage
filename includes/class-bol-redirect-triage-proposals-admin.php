@@ -39,24 +39,29 @@ class BOL_Redirect_Triage_Proposals_Admin {
 	 */
 	public function render() {
 		BOL_Redirect_Triage_Proposal_Store::maybe_install();
+		BOL_Redirect_Triage_Proposal_Store::recover_stale();
 		$counts = BOL_Redirect_Triage_Proposal_Store::counts();
-		printf(
-			'<p class="bol-rt-counts">%s</p>',
-			esc_html(
-				sprintf(
-					/* translators: 1-5: counts. */
-					__( '%1$d to review · %2$d approved, not applied yet · %3$d applied · %4$d rejected · %5$d failed', 'bol-redirect-triage' ),
-					$counts['pending'],
-					$counts['approved'],
-					$counts['applied'],
-					$counts['rejected'],
-					$counts['failed']
-				)
-			)
+		$line   = sprintf(
+			/* translators: 1-5: counts. */
+			__( '%1$d to review · %2$d approved, not applied yet · %3$d applied · %4$d rejected · %5$d failed', 'bol-redirect-triage' ),
+			$counts['pending'],
+			$counts['approved'],
+			$counts['applied'],
+			$counts['rejected'],
+			$counts['failed']
 		);
+		if ( $counts['partial'] ) {
+			/* translators: %d: count. */
+			$line .= ' · ' . sprintf( __( '%d partly reversed (undo again)', 'bol-redirect-triage' ), $counts['partial'] );
+		}
+		if ( $counts['busy'] ) {
+			/* translators: %d: count. */
+			$line .= ' · ' . sprintf( __( '%d being changed right now', 'bol-redirect-triage' ), $counts['busy'] );
+		}
+		printf( '<p class="bol-rt-counts">%s</p>', esc_html( $line ) );
 
 		if ( ! current_user_can( BOL_Redirect_Triage_Proposals::review_capability() ) ) {
-			echo '<p>' . esc_html__( 'You can see these proposals but aren\'t allowed to decide them.', 'bol-redirect-triage' ) . '</p>';
+			echo '<p>' . esc_html__( 'You aren\'t allowed to review proposals.', 'bol-redirect-triage' ) . '</p>';
 		} else {
 			$this->render_groups();
 			$this->render_pending();
@@ -73,7 +78,7 @@ class BOL_Redirect_Triage_Proposals_Admin {
 	 */
 	private function render_groups() {
 		$groups = BOL_Redirect_Triage_Proposal_Store::pending_groups();
-		if ( count( $groups ) < 2 && ! ( 1 === count( $groups ) && current( $groups )['pending'] > 1 ) ) {
+		if ( count( $groups ) < 2 && ! ( 1 === count( $groups ) && $groups[0]['pending'] > 1 ) ) {
 			return;
 		}
 		$current = $this->current_group();
@@ -84,8 +89,9 @@ class BOL_Redirect_Triage_Proposals_Admin {
 		echo '<th scope="col">' . esc_html__( 'To review', 'bol-redirect-triage' ) . '</th>';
 		echo '<th scope="col"><span class="screen-reader-text">' . esc_html__( 'Actions', 'bol-redirect-triage' ) . '</span></th>';
 		echo '</tr></thead><tbody>';
-		foreach ( $groups as $group => $n ) {
-			$name = '' !== $group ? $group : __( '(no group)', 'bol-redirect-triage' );
+		foreach ( $groups as $n ) {
+			$group = $n['group'];
+			$name  = '' !== $group ? $group : __( '(no group)', 'bol-redirect-triage' );
 			echo '<tr><td>';
 			if ( $current === $group ) {
 				echo '<strong>' . esc_html( $name ) . '</strong>';
@@ -142,7 +148,8 @@ class BOL_Redirect_Triage_Proposals_Admin {
 	 * @return string|null
 	 */
 	private function current_group() {
-		return isset( $_GET['group'] ) ? sanitize_text_field( wp_unslash( $_GET['group'] ) ) : null; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- navigation only.
+		// Kept exactly as sent: it is only compared, in a prepared query, and escaped on output. Sanitising would make some group names unreachable.
+		return isset( $_GET['group'] ) && is_string( $_GET['group'] ) ? (string) wp_unslash( $_GET['group'] ) : null; // phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- navigation only; see above.
 	}
 
 	/**
@@ -241,7 +248,7 @@ class BOL_Redirect_Triage_Proposals_Admin {
 		$proposed = BOL_Redirect_Triage_Proposals::display( $action['value'] );
 		if ( ! empty( $action['editable'] ) ) {
 			printf(
-				'<label class="screen-reader-text" for="bol-rt-v-%1$d-%2$d">%3$s</label><textarea id="bol-rt-v-%1$d-%2$d" name="values[%2$d]" rows="%4$d" class="large-text">%5$s</textarea>',
+				'<label class="screen-reader-text" for="bol-rt-v-%1$d-%2$d">%3$s</label><textarea id="bol-rt-v-%1$d-%2$d" name="values[%2$d]" rows="%4$d" class="large-text">' . "\n" . '%5$s</textarea>',
 				(int) $id,
 				(int) $index,
 				esc_html__( 'Proposed value', 'bol-redirect-triage' ),
@@ -335,7 +342,17 @@ class BOL_Redirect_Triage_Proposals_Admin {
 			$last = self::last_decision( $item );
 			$user = ! empty( $last['user'] ) ? get_userdata( (int) $last['user'] ) : false;
 			echo '<tr><td>' . esc_html( $item->question );
-			echo '<div class="bol-rt-meta">' . esc_html( implode( '; ', array_map( array( 'BOL_Redirect_Triage_Proposals', 'describe' ), $item->actions ) ) ) . '</div></td>';
+			// Show the values themselves: whoever applies must see what an earlier reviewer may have edited.
+			echo '<ul class="bol-rt-meta bol-rt-changes">';
+			foreach ( $item->actions as $action ) {
+				$value = BOL_Redirect_Triage_Proposals::display( $action['value'] );
+				printf(
+					'<li>%s: <span class="bol-rt-value">%s</span></li>',
+					esc_html( BOL_Redirect_Triage_Proposals::describe( $action ) ),
+					esc_html( strlen( $value ) > 300 ? substr( $value, 0, 300 ) . '…' : $value )
+				);
+			}
+			echo '</ul></td>';
 			echo '<td>' . esc_html( $this->status_label( $item->status ) );
 			if ( ! empty( $last['edits'] ) ) {
 				echo ' <span class="bol-rt-meta">' . esc_html__( '(edited)', 'bol-redirect-triage' ) . '</span>';
@@ -354,12 +371,12 @@ class BOL_Redirect_Triage_Proposals_Admin {
 			echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" class="bol-rt-inline">';
 			wp_nonce_field( 'bol_rt_proposal' );
 			printf( '<input type="hidden" name="action" value="bol_rt_proposal"><input type="hidden" name="id" value="%d">', (int) $item->id );
-			if ( ( $with_apply || 'failed' === $item->status ) && ! is_wp_error( BOL_Redirect_Triage_Proposals::permitted( $item->actions ) ) ) {
+			if ( 'partial' !== $item->status && ( $with_apply || 'failed' === $item->status ) && ! is_wp_error( BOL_Redirect_Triage_Proposals::permitted( $item->actions ) ) ) {
 				printf( '<button type="submit" name="decision" value="apply" class="button button-small button-primary">%s</button> ', esc_html( 'failed' === $item->status ? __( 'Try again', 'bol-redirect-triage' ) : __( 'Apply', 'bol-redirect-triage' ) ) );
 			}
 			printf(
 				'<button type="submit" name="decision" value="undo" class="button button-small">%s</button>',
-				esc_html( 'applied' === $item->status ? __( 'Undo', 'bol-redirect-triage' ) : __( 'Back to review', 'bol-redirect-triage' ) )
+				esc_html( 'applied' === $item->status ? __( 'Undo', 'bol-redirect-triage' ) : ( 'partial' === $item->status ? __( 'Undo the rest', 'bol-redirect-triage' ) : __( 'Back to review', 'bol-redirect-triage' ) ) )
 			);
 			echo '</form></td></tr>';
 		}
@@ -435,14 +452,18 @@ class BOL_Redirect_Triage_Proposals_Admin {
 	public function handle_proposal_group() {
 		$this->guard( 'bol_rt_proposal_group', BOL_Redirect_Triage_Proposals::review_capability() );
 		// phpcs:disable WordPress.Security.NonceVerification.Missing -- checked in guard().
-		$group      = isset( $_POST['group'] ) ? sanitize_text_field( wp_unslash( $_POST['group'] ) ) : '';
+		$group      = isset( $_POST['group'] ) && is_string( $_POST['group'] ) ? (string) wp_unslash( $_POST['group'] ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- compared exactly in a prepared query, never output unescaped.
 		$confidence = isset( $_POST['confidence'] ) ? sanitize_key( wp_unslash( $_POST['confidence'] ) ) : '';
 		// phpcs:enable
 		$result = BOL_Redirect_Triage_Proposals::approve_group( $group, $confidence );
-		$done   = $result['done'] ? array(
+		$done   = array(
 			/* translators: %d: number of proposals. */
 			sprintf( _n( '%d proposal approved.', '%d proposals approved.', count( $result['done'] ), 'bol-redirect-triage' ), count( $result['done'] ) ),
-		) : array();
+		);
+		if ( $result['left'] ) {
+			/* translators: %d: number of proposals. */
+			$done[] = sprintf( _n( '%d more is still pending in the group; approve the group again to continue.', '%d more are still pending in the group; approve the group again to continue.', $result['left'], 'bol-redirect-triage' ), $result['left'] );
+		}
 		$this->screen->back( $done, array_slice( $result['fail'], 0, 20 ), 'proposals' );
 	}
 
@@ -490,7 +511,7 @@ class BOL_Redirect_Triage_Proposals_Admin {
 		header( 'Content-Type: text/csv; charset=utf-8' );
 		header( 'Content-Disposition: attachment; filename="proposals-' . gmdate( 'Y-m-d' ) . '.csv"' );
 		$out = fopen( 'php://output', 'w' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- streaming the download.
-		fputcsv( $out, array( 'id', 'key', 'group', 'confidence', 'question', 'changes', 'status', 'decided_by', 'decided_at', 'edited', 'note', 'message', 'actions_json' ) );
+		fputcsv( $out, array( 'id', 'key', 'group', 'confidence', 'question', 'changes', 'status', 'decided_by', 'decided_at', 'edited', 'note', 'message', 'actions_json' ), ',', '"', '' );
 		foreach ( BOL_Redirect_Triage_Proposal_Store::all() as $item ) {
 			$last = self::last_decision( $item );
 			$user = ! empty( $last['user'] ) ? get_userdata( (int) $last['user'] ) : false;
@@ -509,7 +530,7 @@ class BOL_Redirect_Triage_Proposals_Admin {
 				(string) $item->message,
 				wp_json_encode( $item->actions ),
 			);
-			fputcsv( $out, array_map( array( __CLASS__, 'csv_cell' ), $row ) );
+			fputcsv( $out, array_map( array( __CLASS__, 'csv_cell' ), $row ), ',', '"', '' ); // No escape character: RFC 4180 quoting only.
 		}
 		fclose( $out ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- see fopen.
 		exit;
@@ -523,7 +544,7 @@ class BOL_Redirect_Triage_Proposals_Admin {
 	 */
 	private static function csv_cell( $value ) {
 		$value = (string) $value;
-		return '' !== $value && false !== strpos( '=+-@', $value[0] ) && ! is_numeric( $value ) ? "'" . $value : $value;
+		return '' !== $value && false !== strpos( "=+-@\t\r", $value[0] ) && ! is_numeric( $value ) ? "'" . $value : $value;
 	}
 
 	/**
@@ -574,6 +595,7 @@ class BOL_Redirect_Triage_Proposals_Admin {
 			'applied'  => __( 'Applied', 'bol-redirect-triage' ),
 			'rejected' => __( 'Rejected', 'bol-redirect-triage' ),
 			'failed'   => __( 'Approved, but applying failed', 'bol-redirect-triage' ),
+			'partial'  => __( 'Partly reversed', 'bol-redirect-triage' ),
 			'busy'     => __( 'Being changed', 'bol-redirect-triage' ),
 		);
 		return isset( $labels[ $status ] ) ? $labels[ $status ] : $status;

@@ -47,14 +47,19 @@ through this plugin's filters.
   replace 5xx bodies with their own page. Failures are not cached.
 - **Every proposal change goes through `BOL_Redirect_Triage_Proposals::decide()`**,
   which claims the row first (`busy`) so two people can't apply it at once.
-  Each applied action stores what it replaced (`undo`); a failed action
-  reverses the ones before it; undo refuses if the value has changed since.
+  Each applied action stores what it replaced (`undo`) and what it left
+  (`now`, read back after the write); a failed action reverses the ones
+  before it; a reversal that fails leaves the row `partial` with undo data
+  for exactly what remains (never discard undo data while a change is still
+  live); undo refuses if the value no longer equals `now`. `busy` rows keep
+  `held_from` and are put back by `recover_stale()` after `STALE` seconds.
 - **Applying checks the acting user's own capabilities per action**
   (`edit_post`, publish, `manage_options`, the Redirection capability), not
   just the screen's. Approval without them leaves the proposal approved.
 - **Proposals never set protected options or WordPress-managed meta**
-  (`PROTECTED_OPTIONS`, `PROTECTED_META`, transients, this plugin's own
-  options). New action types must be added to the schema's allowlist, with
+  (`PROTECTED_OPTIONS`, `PROTECTED_META`, transients, any `*user_roles`,
+  this plugin's own options), compared lower-cased because MySQL compares
+  these names case-insensitively. New action types must be added to the schema's allowlist, with
   an undo and a `changed_since` check.
 
 ## Checks

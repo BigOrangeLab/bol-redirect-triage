@@ -78,10 +78,14 @@ class BOL_Redirect_Triage_Proposals {
 				$result['errors'][] = sprintf( __( 'Proposal %1$d: %2$s', 'bol-redirect-triage' ), $i + 1, $error );
 				continue;
 			}
-			if ( BOL_Redirect_Triage_Proposal_Store::add( $proposal ) ) {
+			$added = BOL_Redirect_Triage_Proposal_Store::add( $proposal );
+			if ( $added ) {
 				++$result['added'];
-			} else {
+			} elseif ( null === $added ) {
 				++$result['skipped'];
+			} else {
+				/* translators: %d: position in the file. */
+				$result['errors'][] = sprintf( __( 'Proposal %d: the database refused it (is the question or a value very long?).', 'bol-redirect-triage' ), $i + 1 );
 			}
 		}
 		return $result;
@@ -120,17 +124,27 @@ class BOL_Redirect_Triage_Proposals {
 	/**
 	 * Approve every pending proposal in a group, without edits.
 	 *
+	 * At most $limit per call, so one request stays well inside PHP's time
+	 * limit; "left" says how many are still pending in the group.
+	 *
 	 * @param string $group      Group name.
 	 * @param string $confidence Only this confidence ('' for all).
-	 * @return array{done:string[],fail:string[]}
+	 * @param int    $limit      Most to approve in this call.
+	 * @return array{done:string[],fail:string[],left:int}
 	 */
-	public static function approve_group( $group, $confidence = '' ) {
-		$done = array();
-		$fail = array();
-		foreach ( BOL_Redirect_Triage_Proposal_Store::in_status( 'pending', 0, $group ) as $item ) {
-			if ( '' !== $confidence && $confidence !== $item->confidence ) {
-				continue;
-			}
+	public static function approve_group( $group, $confidence = '', $limit = 100 ) {
+		$done  = array();
+		$fail  = array();
+		$items = array_values(
+			array_filter(
+				BOL_Redirect_Triage_Proposal_Store::in_status( 'pending', 0, $group ),
+				static function ( $item ) use ( $confidence ) {
+					return '' === $confidence || $confidence === $item->confidence;
+				}
+			)
+		);
+		$left  = max( 0, count( $items ) - $limit );
+		foreach ( array_slice( $items, 0, $limit ) as $item ) {
 			$result = self::decide( (int) $item->id, 'approve' );
 			if ( is_wp_error( $result ) ) {
 				$fail[] = sprintf( '#%d: %s', $item->id, $result->get_error_message() );
@@ -141,6 +155,7 @@ class BOL_Redirect_Triage_Proposals {
 		return array(
 			'done' => $done,
 			'fail' => $fail,
+			'left' => $left,
 		);
 	}
 
@@ -174,9 +189,14 @@ class BOL_Redirect_Triage_Proposals {
 			if ( ! isset( $actions[ $index ] ) || empty( $actions[ $index ]['editable'] ) || ! is_string( $value ) ) {
 				continue;
 			}
+			// Browsers send CRLF and drop a newline that opens a textarea: compare like with like.
 			$value = str_replace( "\r\n", "\n", $value );
-			if ( $value === $actions[ $index ]['value'] ) {
+			if ( trim( $value, "\n" ) === trim( str_replace( "\r\n", "\n", $actions[ $index ]['value'] ), "\n" ) ) {
 				continue;
+			}
+			// Whoever applies may have more rights than whoever edited: keep markup to what the editor could post.
+			if ( ! current_user_can( 'unfiltered_html' ) && false !== strpos( $value, '<' ) ) {
+				$value = wp_kses_post( $value );
 			}
 			$edited                = $actions[ $index ];
 			$edited['value']       = $value;
@@ -197,7 +217,10 @@ class BOL_Redirect_Triage_Proposals {
 		if ( $edits ) {
 			$entry['edits'] = $edits;
 		}
-		BOL_Redirect_Triage_Proposal_Store::update( $id, 'busy', $entry, array( 'actions' => $actions ) );
+		if ( ! BOL_Redirect_Triage_Proposal_Store::update( $id, 'busy', $entry, array( 'actions' => $actions ) ) ) {
+			BOL_Redirect_Triage_Proposal_Store::release( $id, 'pending' );
+			return new WP_Error( 'bol_rt_save', __( 'Couldn\'t save the approval.', 'bol-redirect-triage' ) );
+		}
 		$item->actions = $actions;
 
 		if ( self::apply_on_approve() && ! is_wp_error( self::permitted( $actions ) ) ) {
@@ -231,7 +254,9 @@ class BOL_Redirect_Triage_Proposals {
 
 	/**
 	 * Run a claimed proposal's actions in order. If one fails, the ones
-	 * already run are undone, so nothing is left half applied.
+	 * already run are undone, so nothing is left half applied; if even that
+	 * fails, the proposal is "partial" and keeps the undo data for exactly
+	 * the changes still on the site.
 	 *
 	 * @param object $item Claimed proposal.
 	 * @return string|WP_Error
@@ -248,30 +273,12 @@ class BOL_Redirect_Triage_Proposals {
 		foreach ( $item->actions as $index => $action ) {
 			$result = self::run( $action );
 			if ( is_wp_error( $result ) ) {
-				$message = sprintf( '%s: %s', self::describe( $action ), $result->get_error_message() );
-				$rolled  = self::revert_all( $item->actions, $undo );
-				if ( is_wp_error( $rolled ) ) {
-					/* translators: %s: what could not be put back. */
-					$message .= ' ' . sprintf( __( 'Putting back the earlier changes also failed: %s', 'bol-redirect-triage' ), $rolled->get_error_message() );
-				}
-				BOL_Redirect_Triage_Proposal_Store::update(
-					$id,
-					'failed',
-					array(
-						'action'  => 'failed',
-						'message' => $message,
-					),
-					array(
-						'undo'    => null,
-						'message' => $message,
-					)
-				);
-				return new WP_Error( 'bol_rt_apply', $message );
+				return self::abandon( $id, $item->actions, $undo, sprintf( '%s: %s', self::describe( $action ), $result->get_error_message() ) );
 			}
 			$undo[ $index ] = $result;
 		}
 
-		BOL_Redirect_Triage_Proposal_Store::update(
+		$saved = BOL_Redirect_Triage_Proposal_Store::update(
 			$id,
 			'applied',
 			array( 'action' => 'applied' ),
@@ -280,46 +287,103 @@ class BOL_Redirect_Triage_Proposals {
 				'message' => '',
 			)
 		);
+		if ( ! $saved ) {
+			return self::abandon( $id, $item->actions, $undo, __( 'The changes were made but what they replaced couldn\'t be recorded, so they were reversed.', 'bol-redirect-triage' ) );
+		}
 		return __( 'Applied.', 'bol-redirect-triage' );
 	}
 
 	/**
-	 * Undo: reverse an applied proposal's changes, or reopen a decision.
-	 * Back to pending either way, to decide again.
+	 * Reverse what an apply did so far and record why it stopped.
+	 *
+	 * @param int    $id      ID.
+	 * @param array  $actions Actions.
+	 * @param array  $undo    Undo data of the actions that ran.
+	 * @param string $message Why it stopped.
+	 * @return WP_Error
+	 */
+	private static function abandon( $id, array $actions, array $undo, $message ) {
+		$left = self::revert_all( $actions, $undo );
+		if ( ! $left ) {
+			BOL_Redirect_Triage_Proposal_Store::update(
+				$id,
+				'failed',
+				array(
+					'action'  => 'failed',
+					'message' => $message,
+				),
+				array(
+					'undo'    => null,
+					'message' => $message,
+				)
+			);
+			return new WP_Error( 'bol_rt_apply', $message );
+		}
+		/* translators: %s: what could not be put back. */
+		$message .= ' ' . sprintf( __( 'Putting back the earlier changes also failed (%s); use Undo to try again.', 'bol-redirect-triage' ), implode( '; ', $left ) );
+		self::mark_partial( $id, array_intersect_key( $undo, $left ), $message );
+		return new WP_Error( 'bol_rt_apply', $message );
+	}
+
+	/**
+	 * Record that some changes are still on the site.
+	 *
+	 * @param int    $id      ID.
+	 * @param array  $undo    Undo data for exactly those changes.
+	 * @param string $message Why.
+	 * @return void
+	 */
+	private static function mark_partial( $id, array $undo, $message ) {
+		$saved = BOL_Redirect_Triage_Proposal_Store::update(
+			$id,
+			'partial',
+			array(
+				'action'  => 'partial',
+				'message' => $message,
+			),
+			array(
+				'undo'    => $undo,
+				'message' => $message,
+			)
+		);
+		if ( ! $saved ) {
+			// Keep whatever undo data the row already has rather than lose it.
+			BOL_Redirect_Triage_Proposal_Store::update( $id, 'partial', array( 'action' => 'partial' ), array( 'message' => $message ) );
+		}
+	}
+
+	/**
+	 * Undo: reverse an applied (or partly reversed) proposal's changes, or
+	 * reopen a decision. Back to pending either way, to decide again.
 	 *
 	 * @param int $id ID.
 	 * @return string|WP_Error
 	 */
 	private static function undo( $id ) {
-		$item = BOL_Redirect_Triage_Proposal_Store::claim( $id, array( 'applied', 'approved', 'rejected', 'failed' ) );
+		$item = BOL_Redirect_Triage_Proposal_Store::claim( $id, array( 'applied', 'partial', 'approved', 'rejected', 'failed' ) );
 		if ( ! $item ) {
 			return self::not_available();
 		}
-		if ( 'applied' === $item->status ) {
+		$reverses = in_array( $item->status, array( 'applied', 'partial' ), true );
+		if ( $reverses ) {
 			$allowed = self::permitted( $item->actions );
 			if ( is_wp_error( $allowed ) ) {
-				BOL_Redirect_Triage_Proposal_Store::release( $id, 'applied' );
+				BOL_Redirect_Triage_Proposal_Store::release( $id, $item->status );
 				return $allowed;
 			}
-			foreach ( $item->actions as $index => $action ) {
-				if ( isset( $item->undo[ $index ] ) && self::changed_since( $action, $item->undo[ $index ] ) ) {
-					BOL_Redirect_Triage_Proposal_Store::release( $id, 'applied' );
+			foreach ( $item->undo as $index => $data ) {
+				if ( isset( $item->actions[ $index ] ) && is_array( $data ) && self::changed_since( $item->actions[ $index ], $data ) ) {
+					BOL_Redirect_Triage_Proposal_Store::release( $id, $item->status );
 					/* translators: %s: the change, e.g. Set the tagline setting. */
-					return new WP_Error( 'bol_rt_changed', sprintf( __( 'Not undone: the value has been changed again since this was applied (%s). Change it back by hand if needed.', 'bol-redirect-triage' ), self::describe( $action ) ) );
+					return new WP_Error( 'bol_rt_changed', sprintf( __( 'Not undone: the value has been changed again since this was applied (%s). Change it back by hand if needed.', 'bol-redirect-triage' ), self::describe( $item->actions[ $index ] ) ) );
 				}
 			}
-			$rolled = self::revert_all( $item->actions, $item->undo );
-			if ( is_wp_error( $rolled ) ) {
-				BOL_Redirect_Triage_Proposal_Store::update(
-					$id,
-					'failed',
-					array(
-						'action'  => 'failed',
-						'message' => $rolled->get_error_message(),
-					),
-					array( 'message' => $rolled->get_error_message() )
-				);
-				return $rolled;
+			$left = self::revert_all( $item->actions, $item->undo );
+			if ( $left ) {
+				/* translators: %s: what could not be put back. */
+				$message = sprintf( __( 'Some changes couldn\'t be put back (%s); the rest were. Use Undo to try again.', 'bol-redirect-triage' ), implode( '; ', $left ) );
+				self::mark_partial( $id, array_intersect_key( $item->undo, $left ), $message );
+				return new WP_Error( 'bol_rt_revert', $message );
 			}
 		}
 		BOL_Redirect_Triage_Proposal_Store::update(
@@ -334,7 +398,7 @@ class BOL_Redirect_Triage_Proposals {
 				'message' => '',
 			)
 		);
-		return 'applied' === $item->status ? __( 'Undone: the changes are reversed and it\'s back in the queue.', 'bol-redirect-triage' ) : __( 'Back in the queue.', 'bol-redirect-triage' );
+		return $reverses ? __( 'Undone: the changes are reversed and it\'s back in the queue.', 'bol-redirect-triage' ) : __( 'Back in the queue.', 'bol-redirect-triage' );
 	}
 
 	/**
@@ -342,20 +406,20 @@ class BOL_Redirect_Triage_Proposals {
 	 *
 	 * @param array $actions Actions.
 	 * @param array $undo    Undo data by action index.
-	 * @return true|WP_Error
+	 * @return array<int,string> The ones that couldn't be reversed, by index; empty when all were.
 	 */
 	private static function revert_all( array $actions, array $undo ) {
-		$errors = array();
-		foreach ( array_reverse( array_keys( $undo ), false ) as $index ) {
-			if ( ! isset( $actions[ $index ] ) ) {
+		$left = array();
+		foreach ( array_reverse( array_keys( $undo ) ) as $index ) {
+			if ( ! isset( $actions[ $index ] ) || ! is_array( $undo[ $index ] ) ) {
 				continue;
 			}
 			$result = self::revert( $actions[ $index ], $undo[ $index ] );
 			if ( is_wp_error( $result ) ) {
-				$errors[] = self::describe( $actions[ $index ] ) . ': ' . $result->get_error_message();
+				$left[ $index ] = self::describe( $actions[ $index ] ) . ': ' . $result->get_error_message();
 			}
 		}
-		return $errors ? new WP_Error( 'bol_rt_revert', implode( '; ', $errors ) ) : true;
+		return $left;
 	}
 
 	/**
@@ -432,7 +496,9 @@ class BOL_Redirect_Triage_Proposals {
 	 * @return string Error, or ''.
 	 */
 	private static function meta_allowed( $key, $post_id ) {
-		$allowed = ! in_array( $key, self::PROTECTED_META, true ) && 0 !== strpos( $key, '_wp_trash_' );
+		// Meta keys compare case-insensitively in MySQL, so the lists must too.
+		$lower   = strtolower( $key );
+		$allowed = ! in_array( $lower, self::PROTECTED_META, true ) && 0 !== strpos( $lower, '_wp_trash_' );
 		/**
 		 * Filters whether a proposal may set a post meta key.
 		 *
@@ -457,11 +523,13 @@ class BOL_Redirect_Triage_Proposals {
 	 */
 	private static function option_allowed( $name ) {
 		global $wpdb;
-		$allowed = ! in_array( $name, self::PROTECTED_OPTIONS, true )
-			&& $wpdb->prefix . 'user_roles' !== $name
-			&& 0 !== strpos( $name, '_transient' )
-			&& 0 !== strpos( $name, '_site_transient' )
-			&& 0 !== strpos( $name, 'bol_redirect_triage' );
+		// Option names compare case-insensitively in MySQL, so the lists must too.
+		$lower   = strtolower( $name );
+		$allowed = ! in_array( $lower, self::PROTECTED_OPTIONS, true )
+			&& ! preg_match( '/user_roles$/', $lower ) // Any site's roles, on multisite too.
+			&& 0 !== strpos( $lower, '_transient' )
+			&& 0 !== strpos( $lower, '_site_transient' )
+			&& 0 !== strpos( $lower, 'bol_redirect_triage' );
 		/**
 		 * Filters whether a proposal may set an option.
 		 *
@@ -488,6 +556,7 @@ class BOL_Redirect_Triage_Proposals {
 				return array(
 					'had' => $had,
 					'was' => $was,
+					'now' => get_post_meta( $action['post_id'], $key, true ),
 				);
 
 			case 'post_field':
@@ -523,15 +592,21 @@ class BOL_Redirect_Triage_Proposals {
 						return $result;
 					}
 				}
-				return array( 'was' => $was );
+				// A future-dated post becomes "future", not "publish"; undo compares with what it became.
+				return array(
+					'was' => $was,
+					'now' => get_post_status( $action['post_id'] ),
+				);
 
 			case 'option':
 				$missing = new stdClass();
 				$was     = get_option( $action['name'], $missing );
 				update_option( $action['name'], $action['value'] );
+				// Read back: sanitize_option may have changed it (the tagline is HTML-escaped, for one).
 				return array(
 					'had' => $was !== $missing,
 					'was' => $was === $missing ? null : $was,
+					'now' => get_option( $action['name'] ),
 				);
 
 			case 'replace':
@@ -590,7 +665,13 @@ class BOL_Redirect_Triage_Proposals {
 			}
 			$id = BOL_Redirect_Triage_Redirection::create( $action['source'], $clean['url'], $group );
 		}
-		return is_wp_error( $id ) ? $id : array( 'created' => (int) $id );
+		if ( is_wp_error( $id ) ) {
+			return $id;
+		}
+		return array(
+			'created' => (int) $id,
+			'now'     => BOL_Redirect_Triage_Redirection::snapshot( $id ),
+		);
 	}
 
 	/**
@@ -604,16 +685,21 @@ class BOL_Redirect_Triage_Proposals {
 		switch ( $action['type'] ) {
 			case 'post_meta':
 			case 'alt_text':
-				$same = BOL_Redirect_Triage_Proposal_Schema::same( get_post_meta( $action['post_id'], self::meta_key( $action ), true ), $action['value'] );
+				$same = BOL_Redirect_Triage_Proposal_Schema::same( get_post_meta( $action['post_id'], self::meta_key( $action ), true ), array_key_exists( 'now', $undo ) ? $undo['now'] : $action['value'] );
 				break;
 			case 'post_field':
 				$same = BOL_Redirect_Triage_Proposal_Schema::same( get_post_field( $action['field'], $action['post_id'], 'raw' ), $undo['now'] );
 				break;
 			case 'post_status':
-				$same = get_post_status( $action['post_id'] ) === $action['value'];
+				$same = get_post_status( $action['post_id'] ) === ( isset( $undo['now'] ) ? $undo['now'] : $action['value'] );
 				break;
 			case 'option':
-				$same = BOL_Redirect_Triage_Proposal_Schema::same( get_option( $action['name'] ), $action['value'] );
+				$same = BOL_Redirect_Triage_Proposal_Schema::same( get_option( $action['name'] ), array_key_exists( 'now', $undo ) ? $undo['now'] : $action['value'] );
+				break;
+			case 'redirect':
+				// Gone already counts as unchanged: there is nothing left to delete.
+				$current = empty( $undo['created'] ) ? null : BOL_Redirect_Triage_Redirection::snapshot( (int) $undo['created'] );
+				$same    = null === $current || empty( $undo['now'] ) || BOL_Redirect_Triage_Proposal_Schema::same( $current, $undo['now'] );
 				break;
 			case 'replace':
 				$same = (string) get_post_field( 'post_content', $action['post_id'], 'raw' ) === $undo['now'];
