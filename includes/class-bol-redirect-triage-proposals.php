@@ -823,6 +823,53 @@ class BOL_Redirect_Triage_Proposals {
 	}
 
 	/**
+	 * What undo won't put back exactly for this action, in plain words, so
+	 * the reviewer knows before approving.
+	 *
+	 * @param array $action Action.
+	 * @return string[]
+	 */
+	public static function caveats( array $action ) {
+		$notes = array();
+		if ( 'post_status' === $action['type'] && in_array( $action['value'], array( 'publish', 'private' ), true ) ) {
+			$post = get_post( $action['post_id'] );
+			if ( $post && 'publish' === $action['value'] && strtotime( $post->post_date_gmt . ' UTC' ) > time() && '0000-00-00 00:00:00' !== $post->post_date_gmt ) {
+				$notes[] = __( 'Its date is in the future, so it will be scheduled for that date, not published now.', 'bol-redirect-triage' );
+			}
+			if ( $post && ! in_array( $post->post_status, array( 'publish', 'private', 'future' ), true ) ) {
+				$notes[] = __( 'Undo makes it unpublished again but keeps the publish date (and the address, if it had none yet) that publishing gives it.', 'bol-redirect-triage' );
+			}
+		}
+		if ( in_array( $action['type'], array( 'post_meta', 'alt_text', 'option' ), true ) ) {
+			$now = 'option' === $action['type'] ? get_option( $action['name'] ) : get_post_meta( $action['post_id'], self::meta_key( $action ), true );
+			if ( self::has_object( $now ) ) {
+				$notes[] = __( 'The current value is a structured PHP object. Undo puts back its data, but as a plain list rather than the original object, which some plugins can\'t read.', 'bol-redirect-triage' );
+			}
+		}
+		return $notes;
+	}
+
+	/**
+	 * Whether a value contains a PHP object anywhere.
+	 *
+	 * @param mixed $value Value.
+	 * @return bool
+	 */
+	private static function has_object( $value ) {
+		if ( is_object( $value ) ) {
+			return true;
+		}
+		if ( is_array( $value ) ) {
+			foreach ( $value as $inner ) {
+				if ( self::has_object( $inner ) ) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
 	 * The value an action would replace, as it stands now, for display.
 	 *
 	 * @param array $action Action.

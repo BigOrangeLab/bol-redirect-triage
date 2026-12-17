@@ -174,7 +174,8 @@ the one to import (`bol_redirect_triage_import_capability`, default
   …) or meta WordPress manages itself, in any letter case. Use `bol_redirect_triage_option_allowed`
   and `bol_redirect_triage_meta_allowed` to restrict further.
 - Redirects are never added to unpublished content.
-- Not everything is perfectly reversible. Publishing a draft gives it a date
+- Not everything is perfectly reversible, and the proposal says so on screen
+  before anyone approves it. Publishing a draft gives it a date
   (and a slug, if it had none) that undo leaves in place. Publishing a
   future-dated post schedules it instead. Option and meta values that were
   PHP objects come back as arrays.

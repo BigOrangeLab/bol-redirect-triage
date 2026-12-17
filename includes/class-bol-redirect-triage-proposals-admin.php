@@ -238,6 +238,9 @@ class BOL_Redirect_Triage_Proposals_Admin {
 				echo '<div class="bol-rt-links">' . wp_kses_post( implode( ' · ', $links ) ) . '</div>';
 			}
 		}
+		foreach ( BOL_Redirect_Triage_Proposals::caveats( $action ) as $caveat ) {
+			echo '<div class="bol-rt-caveat">' . esc_html( $caveat ) . '</div>';
+		}
 		if ( 'replace' === $action['type'] ) {
 			echo '<div class="bol-rt-meta">' . esc_html__( 'Replace:', 'bol-redirect-triage' ) . ' <code>' . esc_html( $action['search'] ) . '</code></div>';
 		}
@@ -351,6 +354,9 @@ class BOL_Redirect_Triage_Proposals_Admin {
 					esc_html( BOL_Redirect_Triage_Proposals::describe( $action ) ),
 					esc_html( strlen( $value ) > 300 ? substr( $value, 0, 300 ) . '…' : $value )
 				);
+				foreach ( BOL_Redirect_Triage_Proposals::caveats( $action ) as $caveat ) {
+					echo '<li class="bol-rt-caveat">' . esc_html( $caveat ) . '</li>';
+				}
 			}
 			echo '</ul></td>';
 			echo '<td>' . esc_html( $this->status_label( $item->status ) );

@@ -150,3 +150,11 @@
 .bol-rt-error {
 	color: #b32d2e;
 }
+
+.bol-rt-caveat {
+	margin-top: 4px;
+	padding-left: 6px;
+	border-left: 3px solid #dba617;
+	color: #50575e;
+	font-size: 12px;
+}
