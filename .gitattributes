@@ -7,3 +7,4 @@
 /.phpcs.xml     export-ignore
 /composer.json  export-ignore
 /AGENTS.md      export-ignore
+/.wordpress-org export-ignore
