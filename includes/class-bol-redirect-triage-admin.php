@@ -9,7 +9,7 @@ defined( 'ABSPATH' ) || exit;
 
 /**
  * The admin screen: import, a batch of pending URLs, recent decisions with
- * undo, and settings. Every form posts to admin-post.php with a nonce and a
+ * undo, proposals (see BOL_Redirect_Triage_Proposals_Admin), and settings. Every form posts to admin-post.php with a nonce and a
  * capability check, then redirects back with a notice.
  */
 class BOL_Redirect_Triage_Admin {
@@ -17,9 +17,17 @@ class BOL_Redirect_Triage_Admin {
 	const PAGE = 'bol-redirect-triage';
 
 	/**
+	 * The Proposals tab.
+	 *
+	 * @var BOL_Redirect_Triage_Proposals_Admin
+	 */
+	private $proposals;
+
+	/**
 	 * Hook in.
 	 */
 	public function __construct() {
+		$this->proposals = new BOL_Redirect_Triage_Proposals_Admin( $this );
 		add_action( 'admin_menu', array( $this, 'menu' ) );
 		add_action( 'admin_enqueue_scripts', array( $this, 'assets' ) );
 		foreach ( array( 'save', 'import', 'undo', 'settings' ) as $action ) {
@@ -131,9 +139,10 @@ class BOL_Redirect_Triage_Admin {
 
 		$tab  = $this->current_tab();
 		$tabs = array(
-			'triage'   => __( 'Triage', 'bol-redirect-triage' ),
-			'add'      => __( 'Add URLs', 'bol-redirect-triage' ),
-			'settings' => __( 'Settings', 'bol-redirect-triage' ),
+			'triage'    => __( 'Triage', 'bol-redirect-triage' ),
+			'add'       => __( 'Add URLs', 'bol-redirect-triage' ),
+			'proposals' => __( 'Proposals', 'bol-redirect-triage' ),
+			'settings'  => __( 'Settings', 'bol-redirect-triage' ),
 		);
 		echo '<nav class="nav-tab-wrapper wp-clearfix" aria-label="' . esc_attr__( 'Redirect Triage sections', 'bol-redirect-triage' ) . '">';
 		foreach ( $tabs as $key => $label ) {
@@ -151,6 +160,8 @@ class BOL_Redirect_Triage_Admin {
 			$this->render_import( $settings );
 		} elseif ( 'settings' === $tab ) {
 			$this->render_settings( $settings );
+		} elseif ( 'proposals' === $tab ) {
+			$this->proposals->render();
 		} else {
 			$this->render_batch( $settings );
 			$this->render_recent();
@@ -161,11 +172,11 @@ class BOL_Redirect_Triage_Admin {
 	/**
 	 * The tab being shown.
 	 *
-	 * @return string triage | add | settings
+	 * @return string triage | add | proposals | settings
 	 */
 	private function current_tab() {
 		$tab = isset( $_GET['tab'] ) ? sanitize_key( wp_unslash( $_GET['tab'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- navigation only.
-		return in_array( $tab, array( 'add', 'settings' ), true ) ? $tab : 'triage';
+		return in_array( $tab, array( 'add', 'proposals', 'settings' ), true ) ? $tab : 'triage';
 	}
 
 	/**
@@ -174,7 +185,7 @@ class BOL_Redirect_Triage_Admin {
 	 * @param string $tab Tab key.
 	 * @return string
 	 */
-	private function page_url( $tab = 'triage' ) {
+	public function page_url( $tab = 'triage' ) {
 		$args = array( 'page' => self::PAGE );
 		if ( 'triage' !== $tab ) {
 			$args['tab'] = $tab;
@@ -434,6 +445,14 @@ class BOL_Redirect_Triage_Admin {
 			esc_html__( 'The day the old site was replaced. "Closest capture" links aim for a capture from before then, so they show the old page rather than today\'s redirect. Leave empty for the latest capture.', 'bol-redirect-triage' )
 		);
 
+		printf(
+			'<tr><th scope="row">%s</th><td><label><input type="checkbox" name="apply_on_approve" value="1"%s> %s</label><p class="description">%s</p></td></tr>',
+			esc_html__( 'Proposals', 'bol-redirect-triage' ),
+			checked( $settings['apply_on_approve'], true, false ),
+			esc_html__( 'Apply a proposal as soon as it is approved', 'bol-redirect-triage' ),
+			esc_html__( 'Only when the person approving may make each change themselves (edit that post, change settings, add redirects). Otherwise, or with this off, approved proposals wait for someone who may to apply them.', 'bol-redirect-triage' )
+		);
+
 		echo '</table>';
 		submit_button( __( 'Save settings', 'bol-redirect-triage' ) );
 		echo '</form>';
@@ -555,11 +574,12 @@ class BOL_Redirect_Triage_Admin {
 		$saved  = get_option( BOL_Redirect_Triage::SETTINGS_OPTION, array() );
 		$saved  = is_array( $saved ) ? $saved : array();
 
-		$saved['batch_size']   = isset( $_POST['batch_size'] ) ? max( 1, min( 50, absint( $_POST['batch_size'] ) ) ) : 10;
-		$saved['group_id']     = isset( $groups[ $group ] ) ? $group : 0;
-		$saved['archive_base'] = isset( $_POST['archive_base'] ) ? esc_url_raw( wp_unslash( $_POST['archive_base'] ), array( 'http', 'https' ) ) : '';
-		$date                  = isset( $_POST['archive_date'] ) ? sanitize_text_field( wp_unslash( $_POST['archive_date'] ) ) : '';
-		$saved['archive_date'] = preg_match( '/^\d{4}-\d{2}-\d{2}$/', $date ) ? $date : '';
+		$saved['batch_size']       = isset( $_POST['batch_size'] ) ? max( 1, min( 50, absint( $_POST['batch_size'] ) ) ) : 10;
+		$saved['group_id']         = isset( $groups[ $group ] ) ? $group : 0;
+		$saved['archive_base']     = isset( $_POST['archive_base'] ) ? esc_url_raw( wp_unslash( $_POST['archive_base'] ), array( 'http', 'https' ) ) : '';
+		$date                      = isset( $_POST['archive_date'] ) ? sanitize_text_field( wp_unslash( $_POST['archive_date'] ) ) : '';
+		$saved['archive_date']     = preg_match( '/^\d{4}-\d{2}-\d{2}$/', $date ) ? $date : '';
+		$saved['apply_on_approve'] = ! empty( $_POST['apply_on_approve'] );
 		// phpcs:enable
 		update_option( BOL_Redirect_Triage::SETTINGS_OPTION, $saved, false );
 		$this->back( array( __( 'Settings saved.', 'bol-redirect-triage' ) ), array(), 'settings' );
@@ -603,7 +623,7 @@ class BOL_Redirect_Triage_Admin {
 	 * @param string   $tab  Tab to return to.
 	 * @return void
 	 */
-	private function back( array $done, array $fail, $tab = 'triage' ) {
+	public function back( array $done, array $fail, $tab = 'triage' ) {
 		set_transient(
 			'bol_rt_notice_' . get_current_user_id(),
 			array(

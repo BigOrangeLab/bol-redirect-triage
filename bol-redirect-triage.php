@@ -24,17 +24,24 @@ require_once BOL_REDIRECT_TRIAGE_DIR . 'includes/class-bol-redirect-triage-store
 require_once BOL_REDIRECT_TRIAGE_DIR . 'includes/class-bol-redirect-triage-redirection.php';
 require_once BOL_REDIRECT_TRIAGE_DIR . 'includes/class-bol-redirect-triage.php';
 require_once BOL_REDIRECT_TRIAGE_DIR . 'includes/class-bol-redirect-triage-archive.php';
+require_once BOL_REDIRECT_TRIAGE_DIR . 'includes/class-bol-redirect-triage-proposal-schema.php';
+require_once BOL_REDIRECT_TRIAGE_DIR . 'includes/class-bol-redirect-triage-proposal-store.php';
+require_once BOL_REDIRECT_TRIAGE_DIR . 'includes/class-bol-redirect-triage-proposals.php';
 
 register_activation_hook( __FILE__, array( 'BOL_Redirect_Triage_Store', 'install' ) );
+register_activation_hook( __FILE__, array( 'BOL_Redirect_Triage_Proposal_Store', 'install' ) );
 
 BOL_Redirect_Triage::instance();
 
 if ( is_admin() ) {
 	require_once BOL_REDIRECT_TRIAGE_DIR . 'includes/class-bol-redirect-triage-admin.php';
+	require_once BOL_REDIRECT_TRIAGE_DIR . 'includes/class-bol-redirect-triage-proposals-admin.php';
 	new BOL_Redirect_Triage_Admin();
 }
 
 if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	require_once BOL_REDIRECT_TRIAGE_DIR . 'includes/class-bol-redirect-triage-cli.php';
 	WP_CLI::add_command( 'redirect-triage', 'BOL_Redirect_Triage_CLI' );
+	require_once BOL_REDIRECT_TRIAGE_DIR . 'includes/class-bol-redirect-triage-proposals-cli.php';
+	WP_CLI::add_command( 'redirect-triage proposals', 'BOL_Redirect_Triage_Proposals_CLI' );
 }

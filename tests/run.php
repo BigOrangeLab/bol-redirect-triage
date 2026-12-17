@@ -57,5 +57,86 @@ check( 'https://web.archive.org/web/*/https://example.org/old/page' === $U::arch
 check( 'https://example.org/x?y=1' === $U::absolute( 'x?y=1', 'https://example.org' ), 'absolute() joins slashes once' );
 check( 'http://a.org/z' === $U::absolute( 'http://a.org/z', 'https://example.org' ), 'absolute() leaves full URLs alone' );
 
+// Proposal schema.
+$S = 'BOL_Redirect_Triage_Proposal_Schema';
+
+$meta = array( 'type' => 'post_meta', 'post_id' => '12', 'key' => '_yoast_wpseo_metadesc', 'value' => 'Fresh bread.', 'editable' => true );
+list( $a, $e ) = $S::action( $meta );
+check( '' === $e && 12 === $a['post_id'] && true === $a['editable'], 'post_meta action accepted, id cast, editable kept' );
+list( $a, $e ) = $S::action( array( 'type' => 'post_meta', 'post_id' => 12, 'key' => 'k', 'value' => array( 1, 2 ), 'editable' => true ) );
+check( '' === $e && false === $a['editable'], 'array values are never editable' );
+list( $a, $e ) = $S::action( array( 'type' => 'post_meta', 'post_id' => 0, 'key' => 'k', 'value' => 'v' ) );
+check( null === $a && false !== strpos( $e, 'post_id' ), 'post_id 0 refused' );
+list( $a, $e ) = $S::action( array( 'type' => 'post_meta', 'post_id' => '12abc', 'key' => 'k', 'value' => 'v' ) );
+check( null === $a, 'non-numeric post_id refused' );
+list( $a, $e ) = $S::action( array( 'type' => 'post_meta', 'post_id' => 1, 'key' => 'k' ) );
+check( null === $a && false !== strpos( $e, 'value' ), 'missing value refused' );
+list( $a, $e ) = $S::action( array( 'type' => 'post_meta', 'post_id' => 1, 'key' => 'k', 'value' => new stdClass() ) );
+check( null === $a, 'object value refused' );
+list( $a, $e ) = $S::action( array( 'type' => 'shell', 'cmd' => 'rm' ) );
+check( null === $a && false !== strpos( $e, 'unknown type' ), 'unknown type refused' );
+list( $a, $e ) = $S::action( array( 'type' => 'post_field', 'post_id' => 1, 'field' => 'post_author', 'value' => '1' ) );
+check( null === $a, 'post_author not settable' );
+list( $a, $e ) = $S::action( array( 'type' => 'post_field', 'post_id' => 1, 'field' => 'post_title', 'value' => 'New' ) );
+check( '' === $e, 'post_title settable' );
+list( $a, $e ) = $S::action( array( 'type' => 'post_status', 'post_id' => 1, 'value' => 'trash' ) );
+check( null === $a, 'trash is not an allowed status' );
+list( $a, $e ) = $S::action( array( 'type' => 'post_status', 'post_id' => 1, 'value' => 'draft', 'editable' => true ) );
+check( '' === $e && false === $a['editable'], 'status accepted, never editable' );
+list( $a, $e ) = $S::action( array( 'type' => 'option', 'name' => 'blogdescription', 'value' => false ) );
+check( '' === $e, 'boolean option value accepted' );
+list( $a, $e ) = $S::action( array( 'type' => 'replace', 'post_id' => 3, 'search' => 'http://old/x.pdf', 'value' => '' ) );
+check( '' === $e && '' === $a['value'], 'replace with empty string accepted' );
+list( $a, $e ) = $S::action( array( 'type' => 'replace', 'post_id' => 3, 'search' => ' old ', 'value' => ' new ' ) );
+check( '' === $e && ' old ' === $a['search'], 'replace search kept exactly, spaces included' );
+list( $a, $e ) = $S::action( array( 'type' => 'replace', 'post_id' => 3, 'search' => '   ', 'value' => 'x' ) );
+check( null === $a, 'blank search refused' );
+list( $a, $e ) = $S::action( array( 'type' => 'redirect', 'source' => 'old/page', 'value' => '/new/' ) );
+check( null === $a && false !== strpos( $e, 'source' ), 'redirect source must start with /' );
+list( $a, $e ) = $S::action( array( 'type' => 'redirect', 'source' => '/old/page', 'value' => '410' ) );
+check( '' === $e, 'redirect to 410 accepted' );
+list( $a, $e ) = $S::action( array( 'type' => 'alt_text', 'post_id' => 9, 'value' => 'A loaf', 'label' => ' Alt ' ) );
+check( '' === $e && 'Alt' === $a['label'], 'alt_text accepted, label trimmed' );
+
+$good = array(
+	'key'        => 'k1',
+	'group'      => 'Descriptions',
+	'confidence' => 'HIGH',
+	'question'   => ' Use it? ',
+	'context'    => array(
+		'text'  => 'Matched by id.',
+		'links' => array(
+			array( 'label' => 'Old', 'url' => 'https://old.example.org/a' ),
+			array( 'label' => 'Bad', 'url' => 'javascript:alert(1)' ),
+			array( 'url' => '/about/' ),
+			'nonsense',
+		),
+	),
+	'actions'    => array( $meta ),
+);
+list( $p, $e ) = $S::proposal( $good );
+check( '' === $e && 'Use it?' === $p['question'] && 'high' === $p['confidence'], 'proposal accepted, question trimmed, confidence lowercased' );
+check( 2 === count( $p['context']['links'] ) && '/about/' === $p['context']['links'][1]['label'], 'unsafe and malformed links dropped; label defaults to URL' );
+list( $p, $e ) = $S::proposal( array_merge( $good, array( 'confidence' => 'certain' ) ) );
+check( null === $p, 'unknown confidence refused' );
+list( $p, $e ) = $S::proposal( array_merge( $good, array( 'question' => '' ) ) );
+check( null === $p, 'empty question refused' );
+list( $p, $e ) = $S::proposal( array_merge( $good, array( 'actions' => array() ) ) );
+check( null === $p, 'no actions refused' );
+list( $p, $e ) = $S::proposal( array_merge( $good, array( 'actions' => array( 'a' => $meta ) ) ) );
+check( null === $p, 'actions must be a list' );
+list( $p, $e ) = $S::proposal( array_merge( $good, array( 'actions' => array( $meta, array( 'type' => 'nope' ) ) ) ) );
+check( null === $p && 0 === strpos( $e, 'action 2:' ), 'error names the failing action' );
+list( $p, $e ) = $S::proposal( array_merge( $good, array( 'key' => str_repeat( 'k', 192 ) ) ) );
+check( null === $p, 'over-long key refused' );
+
+check( array( 1 ) === $S::file_items( array( 'proposals' => array( 1 ) ) ), 'file: {"proposals": [...]}' );
+check( array( 1, 2 ) === $S::file_items( array( 1, 2 ) ), 'file: bare list' );
+check( null === $S::file_items( array( 'a' => 1 ) ), 'file: object without proposals refused' );
+check( null === $S::file_items( null ), 'file: invalid JSON refused' );
+
+check( $S::same( '5', 5 ) && $S::same( true, '1' ) && $S::same( false, '' ), 'same(): WordPress string round trips' );
+check( ! $S::same( 'a', 'b' ) && ! $S::same( array( 1 ), array( 2 ) ) && $S::same( array( 'x' => 1 ), array( 'x' => 1 ) ), 'same(): differences and arrays' );
+
 echo "\n$count checks, $failures failed\n";
 exit( $failures ? 1 : 0 );

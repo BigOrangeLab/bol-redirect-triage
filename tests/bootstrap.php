@@ -1,6 +1,6 @@
 <?php
 /**
- * Minimal WordPress stand-ins for the URL helper tests.
+ * Minimal WordPress stand-ins for the pure-PHP helper tests.
  *
  * phpcs:ignoreFile -- test scaffolding, not plugin code.
  */
@@ -18,3 +18,4 @@ function wp_parse_url( $url, $component = -1 ) {
 }
 
 require dirname( __DIR__ ) . '/includes/class-bol-redirect-triage-urls.php';
+require dirname( __DIR__ ) . '/includes/class-bol-redirect-triage-proposal-schema.php';

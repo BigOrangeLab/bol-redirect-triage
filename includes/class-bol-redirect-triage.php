@@ -51,11 +51,13 @@ class BOL_Redirect_Triage {
 		$saved = get_option( self::SETTINGS_OPTION, array() );
 		$saved = is_array( $saved ) ? $saved : array();
 		return array(
-			'batch_size'   => isset( $saved['batch_size'] ) ? max( 1, min( 50, (int) $saved['batch_size'] ) ) : 10,
-			'group_id'     => isset( $saved['group_id'] ) ? (int) $saved['group_id'] : 0,
-			'archive_base' => ! empty( $saved['archive_base'] ) ? (string) $saved['archive_base'] : home_url(),
-			'min_404_hits' => isset( $saved['min_404_hits'] ) ? max( 1, (int) $saved['min_404_hits'] ) : 20,
-			'archive_date' => isset( $saved['archive_date'] ) && preg_match( '/^\d{4}-\d{2}-\d{2}$/', $saved['archive_date'] ) ? $saved['archive_date'] : '',
+			'batch_size'       => isset( $saved['batch_size'] ) ? max( 1, min( 50, (int) $saved['batch_size'] ) ) : 10,
+			'group_id'         => isset( $saved['group_id'] ) ? (int) $saved['group_id'] : 0,
+			'archive_base'     => ! empty( $saved['archive_base'] ) ? (string) $saved['archive_base'] : home_url(),
+			'min_404_hits'     => isset( $saved['min_404_hits'] ) ? max( 1, (int) $saved['min_404_hits'] ) : 20,
+			'archive_date'     => isset( $saved['archive_date'] ) && preg_match( '/^\d{4}-\d{2}-\d{2}$/', $saved['archive_date'] ) ? $saved['archive_date'] : '',
+			// Off only once someone unticks it: a reviewer who may make the change usually wants it made.
+			'apply_on_approve' => ! isset( $saved['apply_on_approve'] ) || (bool) $saved['apply_on_approve'],
 		);
 	}
 
