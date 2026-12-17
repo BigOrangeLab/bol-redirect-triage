@@ -25,6 +25,10 @@ The blueprint is in [`.wordpress-org/blueprints/blueprint.json`](.wordpress-org/
 (Playground loads the plugin from this repository, so the link needs the
 repository to be public.)
 
+To run the same demo on your own machine from a checkout, including
+uncommitted changes, run `.wordpress-org/blueprints/local-demo.sh` (needs
+Node.js) and open http://127.0.0.1:9400.
+
 ## Where it lives
 
 **Tools → Redirect Triage**, for anyone who can manage Redirection (the
