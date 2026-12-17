@@ -17,10 +17,15 @@ through this plugin's filters.
 | `includes/class-bol-redirect-triage-redirection.php` | `BOL_Redirect_Triage_Redirection`: the only code that touches Redirection. Reads its tables; writes through `Red_Item`. |
 | `includes/class-bol-redirect-triage.php` | `BOL_Redirect_Triage`: settings, imports, and `apply()`, the single entry point for decisions and undo. Resolves items on publish. |
 | `includes/class-bol-redirect-triage-archive.php` | REST route `bol-redirect-triage/v1/archive?id=` (Wayback availability lookup, cached). |
-| `includes/class-bol-redirect-triage-admin.php` | Tools screen (tabs: Triage, Add URLs, Settings) and its admin-post handlers. |
+| `includes/class-bol-redirect-triage-admin.php` | Tools screen (tabs: Triage, Add URLs, Proposals, Settings) and its admin-post handlers. |
 | `includes/class-bol-redirect-triage-cli.php` | `wp redirect-triage import|list|stats|decide`. |
+| `includes/class-bol-redirect-triage-proposal-schema.php` | `BOL_Redirect_Triage_Proposal_Schema`: validates proposals and their actions (types, required fields, allowed post fields and statuses). Pure PHP; unit tested. |
+| `includes/class-bol-redirect-triage-proposal-store.php` | `BOL_Redirect_Triage_Proposal_Store`: the proposals table, statuses, history. Static; no hooks. |
+| `includes/class-bol-redirect-triage-proposals.php` | `BOL_Redirect_Triage_Proposals`: `decide()`, the single entry point for approve/reject/apply/undo; per-action permission checks, run, undo, rollback. |
+| `includes/class-bol-redirect-triage-proposals-admin.php` | The Proposals tab and its admin-post handlers (decide, approve group, import, CSV export). |
+| `includes/class-bol-redirect-triage-proposals-cli.php` | `wp redirect-triage proposals import|add|list|decide|approve-group`. |
 | `assets/admin.js`, `assets/admin.css` | Target search (core `wp/v2/search`), archive lookups, confirmation. No build step. |
-| `tests/` | Unit tests for the URL helpers. No WordPress needed. |
+| `tests/` | Unit tests for the URL helpers and the proposal schema. No WordPress needed. |
 
 ## Invariants: don't break these
 
@@ -40,6 +45,17 @@ through this plugin's filters.
   `bol_redirect_triage_capability`. Every handler checks it and a nonce.
 - **Archive failures return 200 with `error: true`**, not a 5xx: some proxies
   replace 5xx bodies with their own page. Failures are not cached.
+- **Every proposal change goes through `BOL_Redirect_Triage_Proposals::decide()`**,
+  which claims the row first (`busy`) so two people can't apply it at once.
+  Each applied action stores what it replaced (`undo`); a failed action
+  reverses the ones before it; undo refuses if the value has changed since.
+- **Applying checks the acting user's own capabilities per action**
+  (`edit_post`, publish, `manage_options`, the Redirection capability), not
+  just the screen's. Approval without them leaves the proposal approved.
+- **Proposals never set protected options or WordPress-managed meta**
+  (`PROTECTED_OPTIONS`, `PROTECTED_META`, transients, this plugin's own
+  options). New action types must be added to the schema's allowlist, with
+  an undo and a `changed_since` check.
 
 ## Checks
 

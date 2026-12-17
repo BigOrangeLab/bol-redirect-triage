@@ -262,4 +262,14 @@
 			.then( next );
 	}
 	next();
+
+	/* Confirm group approvals ------------------------------------------- */
+
+	document.querySelectorAll( 'form[data-bol-rt-confirm]' ).forEach( function ( form ) {
+		form.addEventListener( 'submit', function ( event ) {
+			if ( ! window.confirm( form.dataset.bolRtConfirm ) ) {
+				event.preventDefault();
+			}
+		} );
+	} );
 }() );
