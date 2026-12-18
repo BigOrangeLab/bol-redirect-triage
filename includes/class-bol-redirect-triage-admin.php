@@ -124,19 +124,6 @@ class BOL_Redirect_Triage_Admin {
 			return;
 		}
 
-		printf(
-			'<p class="bol-rt-counts">%s</p>',
-			esc_html(
-				sprintf(
-					/* translators: 1: pending count, 2: waiting count, 3: decided count. */
-					__( '%1$d to decide · %2$d waiting for their page to be published · %3$d decided', 'bol-redirect-triage' ),
-					$counts['pending'],
-					$counts['waiting'],
-					$counts['resolved']
-				)
-			)
-		);
-
 		$tab  = $this->current_tab();
 		$tabs = array(
 			'triage'    => __( 'Triage', 'bol-redirect-triage' ),
@@ -155,6 +142,22 @@ class BOL_Redirect_Triage_Admin {
 			);
 		}
 		echo '</nav>';
+
+		// The redirect queue's counts, on its own tabs (Proposals has its own).
+		if ( in_array( $tab, array( 'triage', 'add' ), true ) ) {
+			printf(
+				'<p class="bol-rt-counts">%s</p>',
+				esc_html(
+					sprintf(
+						/* translators: 1: pending count, 2: waiting count, 3: decided count. */
+						__( '%1$d to decide · %2$d waiting for their page to be published · %3$d decided', 'bol-redirect-triage' ),
+						$counts['pending'],
+						$counts['waiting'],
+						$counts['resolved']
+					)
+				)
+			);
+		}
 
 		if ( 'add' === $tab ) {
 			$this->render_import( $settings );
