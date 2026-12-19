@@ -444,10 +444,13 @@ class BOL_Redirect_Triage_Proposals_Admin {
 				'note'   => $note,
 			)
 		);
+		// Name the proposal in the notice: after a reload, "#12" alone means nothing.
+		$item  = BOL_Redirect_Triage_Proposal_Store::get( $id );
+		$which = $item ? sprintf( '#%d “%s”', $id, $item->question ) : '#' . $id;
 		if ( is_wp_error( $result ) ) {
-			$this->screen->back( array(), array( sprintf( '#%d: %s', $id, $result->get_error_message() ) ), 'proposals' );
+			$this->screen->back( array(), array( $which . ': ' . $result->get_error_message() ), 'proposals' );
 		}
-		$this->screen->back( array( sprintf( '#%d: %s', $id, $result ) ), array(), 'proposals' );
+		$this->screen->back( array( $which . ': ' . $result ), array(), 'proposals' );
 	}
 
 	/**
